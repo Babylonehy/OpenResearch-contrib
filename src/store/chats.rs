@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use diesel::prelude::*;
-use diesel::sql_types::{BigInt, Bool, Nullable, Text};
+use diesel::sql_types::{BigInt, Bool, Integer, Nullable, Text};
 use serde::{Deserialize, Serialize};
 
 use super::artifacts::ORPHAN_PASS_BUDGET;
@@ -12,6 +12,17 @@ use crate::error::{anyhow, Context, Result};
 const CHAT_ATTACHMENT_SETTLE: Duration = Duration::from_secs(24 * 60 * 60);
 
 const NATIVE_SESSION_SETTLE: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub const CHAT_TAG_COLORS: [&str; 7] =
+    ["red", "orange", "yellow", "green", "blue", "purple", "gray"];
+
+pub fn chat_tag_mask(tags: &[String]) -> Result<i32> {
+    tags.iter().try_fold(0, |mask, tag| {
+        let index = CHAT_TAG_COLORS.iter().position(|color| color == tag)
+            .ok_or_else(|| anyhow!("Unknown chat tag '{tag}'. Choose red, orange, yellow, green, blue, purple or gray."))?;
+        Ok(mask | (1 << index))
+    })
+}
 
 #[derive(Debug, Clone, Queryable, QueryableByName, Selectable)]
 #[diesel(table_name = schema::chat_sessions, check_for_backend(diesel::sqlite::Sqlite))]
@@ -33,6 +44,7 @@ pub struct StoredChatSession {
     pub plan_reset_pending: bool,
     pub reasoning_level: Option<String>,
     pub archived: bool,
+    pub color_tags: i32,
     pub context_usage_json: Option<serde_json::Value>,
     pub bootstrap_context: Option<String>,
     pub goal: Option<String>,
@@ -47,6 +59,17 @@ pub(super) const TOP_LEVEL_CHATS: &str = "side_parent_session_id IS NULL
      AND delegate_parent_id IS NULL
      AND id NOT IN (SELECT session_id FROM swarm_members)
      AND id NOT IN (SELECT companion_session_id FROM swarms WHERE companion_session_id IS NOT NULL)";
+
+impl StoredChatSession {
+    pub fn tags(&self) -> Vec<&'static str> {
+        CHAT_TAG_COLORS
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| self.color_tags & (1 << index) != 0)
+            .map(|(_, color)| *color)
+            .collect()
+    }
+}
 
 /// Finds open cards through `idx_chat_messages_prompts` first, so the branch walk runs only for a
 /// chat that has one; the `instr` must match the index's condition for the index to apply.
@@ -132,6 +155,7 @@ impl Store {
                 c::plan_reset_pending.eq(s.plan_reset_pending),
                 c::reasoning_level.eq(&s.reasoning_level),
                 c::archived.eq(s.archived),
+                c::color_tags.eq(s.color_tags),
                 c::bootstrap_context.eq(&s.bootstrap_context),
                 c::active_leaf_id.eq(&s.active_leaf_id),
                 c::created_at.eq(s.created_at),
@@ -228,20 +252,30 @@ impl Store {
         &self,
         archived: Option<bool>,
         before: Option<(i64, &str)>,
+        tags: i32,
+        hide_tags: bool,
     ) -> Result<Vec<StoredChatSession>> {
         Ok(diesel::sql_query(format!(
             "SELECT * FROM chat_sessions
              WHERE {TOP_LEVEL_CHATS} AND (?1 IS NULL OR archived = ?1)
                AND (?2 IS NULL OR updated_at < ?2 OR (updated_at = ?2 AND id < ?3))
+               AND (?4 = 0 OR ((color_tags & ?4) != 0) != ?5)
              ORDER BY updated_at DESC, id DESC LIMIT 51"
         ))
         .bind::<Nullable<Bool>, _>(archived)
         .bind::<Nullable<BigInt>, _>(before.map(|cursor| cursor.0))
         .bind::<Nullable<Text>, _>(before.map(|cursor| cursor.1))
+        .bind::<Integer, _>(tags)
+        .bind::<Bool, _>(hide_tags)
         .load::<StoredChatSession>(&mut *self.conn())?)
     }
 
-    pub fn count_sidebar_chat_sessions(&self, archived: Option<bool>) -> Result<i64> {
+    pub fn count_sidebar_chat_sessions(
+        &self,
+        archived: Option<bool>,
+        tags: i32,
+        hide_tags: bool,
+    ) -> Result<i64> {
         use schema::chat_sessions as c;
         let mut query = c::table
             .filter(diesel::dsl::sql::<Bool>(TOP_LEVEL_CHATS))
@@ -250,6 +284,14 @@ impl Store {
         if let Some(archived) = archived {
             query = query.filter(c::archived.eq(archived));
         }
+        if tags != 0 {
+            query = query.filter(
+                diesel::dsl::sql::<Bool>("((color_tags & ")
+                    .bind::<Integer, _>(tags)
+                    .sql(") != 0) != ")
+                    .bind::<Bool, _>(hide_tags),
+            );
+        }
         Ok(query.get_result(&mut *self.conn())?)
     }
 
@@ -257,10 +299,13 @@ impl Store {
         &self,
         archived: Option<bool>,
         live: &[&str],
+        tags: i32,
+        hide_tags: bool,
     ) -> Result<Vec<StoredChatSession>> {
         Ok(diesel::sql_query(format!(
             "SELECT * FROM chat_sessions
-             WHERE {TOP_LEVEL_CHATS} AND (?1 IS NULL OR archived = ?1)
+              WHERE {TOP_LEVEL_CHATS} AND (?1 IS NULL OR archived = ?1)
+                AND (?3 = 0 OR ((color_tags & ?3) != 0) != ?4)
                AND (id IN (
                  SELECT chat_session_id FROM runs
                  WHERE status IN ('submitting', 'starting', 'running')
@@ -275,6 +320,8 @@ impl Store {
         ))
         .bind::<Nullable<Bool>, _>(archived)
         .bind::<Text, _>(serde_json::to_string(live)?)
+        .bind::<Integer, _>(tags)
+        .bind::<Bool, _>(hide_tags)
         .load::<StoredChatSession>(&mut *self.conn())?)
     }
 
@@ -691,6 +738,10 @@ impl Store {
 
     pub fn set_chat_session_archived(&self, id: &str, archived: bool) -> Result<()> {
         self.update_chat_session(id, schema::chat_sessions::archived.eq(archived))
+    }
+
+    pub fn set_chat_session_tags(&self, id: &str, tags: i32) -> Result<()> {
+        self.update_chat_session(id, schema::chat_sessions::color_tags.eq(tags))
     }
 
     pub fn set_chat_session_title(&self, id: &str, title: &str, source: &str) -> Result<()> {

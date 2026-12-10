@@ -50,6 +50,9 @@ import { taskLocation } from "../workspaceState";
 import { SidebarHostRow } from "./SidebarHostRow";
 import { DONE_PREVIEW_HEIGHT, UNNAMED_GROUP, fitSidebarRows, sidebarGroup, sidebarRowHeight, type RailSection, type SidebarMachine, type SidebarRow } from "../sidebarLayout";
 import { SidebarProjectFilter } from "./SidebarProjectFilter";
+import { ChatTagMarks, ChatTagMenuItems, ChatTagsButton, SidebarTagFilter } from "./ChatTags";
+import { ALL_CHAT_TAGS, CHAT_TAGS, matchesChatTags } from "../chatTags";
+import type { ChatTag, ChatTagFilter } from "../api";
 import { useVirtualizer, defaultRangeExtractor, elementScroll, measureElement as measureVirtualElement, type Range as VirtualRange } from "@tanstack/react-virtual";
 import { markLiveUpdate } from "../queries/live";
 import {
@@ -3761,6 +3764,7 @@ function SessionRow({
   onOpen,
   onRename,
   onSetArchived,
+  onSetTags,
   onMarkBelowDone,
   onMoveToProject,
   onDelete,
@@ -3787,6 +3791,7 @@ function SessionRow({
   onOpen: () => void;
   onRename: (title: string) => void;
   onSetArchived: (archived: boolean) => void;
+  onSetTags: (tags: ChatTag[]) => void;
   onMarkBelowDone?: () => void;
   onMoveToProject?: { label: string; run: () => void };
   onDelete: () => void;
@@ -4141,6 +4146,7 @@ function SessionRow({
             <span className="inline-block align-top"><TitleReveal key={revealTitle ?? "static"} title={title} animate={revealTitle !== undefined} /></span>
           </span>
         )}
+        <ChatTagMarks tags={session.tags} />
         {flagMark}
         {!editing && <span className="session-logo shrink-0 text-xs tabular-nums text-muted">{timeAgo(session.updatedAt)}</span>}
         {!editing && (
@@ -4166,6 +4172,7 @@ function SessionRow({
                 <span className="inline-block align-top"><TitleReveal key={revealTitle ?? "static"} title={title} animate={revealTitle !== undefined} /></span>
               </span>
             )}
+            <ChatTagMarks tags={session.tags} />
             {flagMark}
             {!session.archived && !editing && (
               <button
@@ -4240,6 +4247,7 @@ function SessionRow({
           </span>
         </span>
       </>}
+      {plain && <ChatTagMarks tags={session.tags} />}
       {plain && swarm && !editing && openSwarmQuestionsTip && (
         <Tooltip
           content={openSwarmQuestionsTip}
@@ -4325,6 +4333,8 @@ function SessionRow({
           onClose={() => setMenuAt(null)}
           onRename={startEditing}
           onSetArchived={() => onSetArchived(!session.archived)}
+          tags={session.tags ?? []}
+          onSetTags={onSetTags}
           onMarkBelowDone={onMarkBelowDone}
           onMoveToProject={onMoveToProject}
           onProjectSettings={project.unnamed ? undefined : onProjectSettings}
@@ -4337,10 +4347,12 @@ function SessionRow({
   );
 }
 
-function SessionMenu({ at, label, archiveLabel, onClose, onRename, onSetArchived, onMarkBelowDone, onMoveToProject, onProjectSettings, onTurnOnStatus, onDelete }: {
+function SessionMenu({ at, label, archiveLabel, tags, onSetTags, onClose, onRename, onSetArchived, onMarkBelowDone, onMoveToProject, onProjectSettings, onTurnOnStatus, onDelete }: {
   at: { x: number; y: number };
   label: string;
   archiveLabel: string;
+  tags: ChatTag[];
+  onSetTags: (tags: ChatTag[]) => void;
   onClose: () => void;
   onRename: () => void;
   onSetArchived: () => void;
@@ -4376,6 +4388,16 @@ function SessionMenu({ at, label, archiveLabel, onClose, onRename, onSetArchived
               {onMoveToProject && <Menu.Item nativeButton render={item} onClick={onMoveToProject.run}>{onMoveToProject.label}</Menu.Item>}
               {onProjectSettings && <Menu.Item nativeButton render={item} onClick={onProjectSettings}>{m.sidebar_project_settings()}</Menu.Item>}
               {onTurnOnStatus && <Menu.Item nativeButton render={item} onClick={onTurnOnStatus}>{m.status_report_turn_on()}</Menu.Item>}
+              <Menu.SubmenuRoot>
+                <Menu.SubmenuTrigger nativeButton render={item}>{m.chat_tags()}<ChevronRight size={13} aria-hidden="true" /></Menu.SubmenuTrigger>
+                <Menu.Portal container={portalContainer}>
+                  <Menu.Positioner className="z-100" side="right" align="start" sideOffset={4} collisionPadding={8}>
+                    <Menu.Popup aria-label={m.chat_tags()} className="option-menu min-w-40 rounded-md border border-border bg-background p-1 shadow-menu outline-none">
+                      <ChatTagMenuItems tags={tags} onChange={onSetTags} />
+                    </Menu.Popup>
+                  </Menu.Positioner>
+                </Menu.Portal>
+              </Menu.SubmenuRoot>
               <Menu.Separator className="my-1 border-t border-border" />
               <Menu.Item nativeButton render={<MenuItem size="compact" danger className="data-highlighted:bg-surface" />} onClick={onDelete}>{m.chat_panel_delete()}</Menu.Item>
             </Menu.Popup>
@@ -4397,6 +4419,7 @@ interface SidebarActions {
   openChatProjectSettings: (project: Project, machine: string | null) => void;
   rename: (session: ChatSession, title: string, machine: string | null) => void;
   setArchived: (session: ChatSession, archived: boolean, working: boolean, machine: string | null) => void;
+  setTags: (session: ChatSession, tags: ChatTag[], machine: string | null) => void;
   markBelowDone: (session: ChatSession, machine: string | null) => void;
   markIdleDone: () => Promise<void>;
   moveToProject: (session: ChatSession, project: Project, machine: string | null) => void;
@@ -4470,7 +4493,7 @@ const SidebarSessionRow = memo(({
   markBelowDone,
   machine,
   ...row
-}: Omit<React.ComponentProps<typeof SessionRow>, "onOpen" | "onOpenExperiment" | "onRename" | "onSetArchived" | "onMarkBelowDone" | "onMoveToProject" | "onDelete" | "onProjectSettings" | "unread" | "modelName" | "harnessLogo"> & {
+}: Omit<React.ComponentProps<typeof SessionRow>, "onOpen" | "onOpenExperiment" | "onRename" | "onSetArchived" | "onSetTags" | "onMarkBelowDone" | "onMoveToProject" | "onDelete" | "onProjectSettings" | "unread" | "modelName" | "harnessLogo"> & {
   actions: React.RefObject<SidebarActions>;
   project: Project;
   markBelowDone: boolean;
@@ -4497,6 +4520,7 @@ const SidebarSessionRow = memo(({
       onOpenExperiment={(projectId, experimentId) => actions.current.openExperiment(session, projectId, experimentId, machine)}
       onRename={(title) => actions.current.rename(session, title, machine)}
       onSetArchived={(archived) => actions.current.setArchived(session, archived, working, machine)}
+      onSetTags={(tags) => actions.current.setTags(session, tags, machine)}
       onMarkBelowDone={markBelowDone ? () => actions.current.markBelowDone(session, machine) : undefined}
       onMoveToProject={session.pendingProject ? undefined : {
         label: project.scratch ? m.create_project_menu() : m.create_project_move_menu(),
@@ -4742,6 +4766,24 @@ export function ChatPanel({
     } catch { return []; }
   });
   const machineSuffix = runtime.kind === "ssh" ? `:${encodeURIComponent(runtime.session.host)}` : "";
+  const tagFilterKey = `sidebar-tag-filter${machineSuffix}`;
+  const [tagFilter, setTagFilter] = useState<ChatTagFilter>(() => {
+    try {
+      const stored: unknown = JSON.parse(localStorage.getItem(tagFilterKey) ?? "null");
+      if (stored && typeof stored === "object" && "tags" in stored && Array.isArray(stored.tags)) {
+        const { tags } = stored;
+        return { tags: CHAT_TAGS.filter((tag) => tags.includes(tag)), hideTags: "hideTags" in stored && stored.hideTags === true };
+      }
+    } catch {}
+    return ALL_CHAT_TAGS;
+  });
+  const selectTagFilter = (next: ChatTagFilter) => {
+    setTagFilter(next);
+    try { localStorage.setItem(tagFilterKey, JSON.stringify(next)); } catch {}
+    setSidebarExpandedAll(false);
+    setChatLimits({});
+    if (railBodyRef.current) railBodyRef.current.scrollTop = 0;
+  };
   const pinnedProjectsKey = `sidebar-pinned-projects${machineSuffix}`;
   const collapsedProjectsKey = `sidebar-collapsed-projects${machineSuffix}`;
   const filteredProjectKey = `sidebar-project-filter${machineSuffix}`;
@@ -4803,13 +4845,13 @@ export function ChatPanel({
       .filter(machineSelection.isMachineVisible)
     : [];
   const hasGroupedHosts = groupedHosts.length > 0;
-  const candidateLimit = sidebarGrouping !== "projects" || sidebarExpanded
+  const candidateLimit = tagFilter.tags.length || sidebarGrouping !== "projects" || sidebarExpanded
     ? sortedProjects.length : Math.max(1, Math.ceil(railHeight / 36));
   let shownProjects = filteredProject ? [filteredProject] : sortedProjects.slice(0, candidateLimit);
   if (!filteredProject && currentProject && !currentProject.unnamed && !shownProjects.includes(currentProject)) {
     shownProjects = [...shownProjects.slice(0, candidateLimit - 1), currentProject];
   }
-  const unnamedLimit = chatLimits[UNNAMED_GROUP] ?? 6;
+  const unnamedLimit = tagFilter.tags.length ? Infinity : chatLimits[UNNAMED_GROUP] ?? 6;
   const shownUnnamed = unnamedProjects.slice(0, unnamedLimit);
   if (currentProject?.unnamed && !shownUnnamed.includes(currentProject)) shownUnnamed.push(currentProject);
   const allMachineKeys = machineSelection.canSwitch ? ["local", ...machineSelection.hosts] : [ownMachineKey];
@@ -4877,7 +4919,7 @@ export function ChatPanel({
   const openLists = useSidebarLists([
     { workspace, enabled: !embedded && sidebarGrouping !== "projects" && !filteredProject && ownMachineVisible },
     ...otherMachines.map((machine, index) => ({ workspace: machine.workspace, enabled: reachable[index] })),
-  ], "active");
+  ], "active", tagFilter);
   const flatSessions = openLists[0];
   useEffect(() => {
     if (groupingChosen || !projectsLoaded) return;
@@ -4905,7 +4947,7 @@ export function ChatPanel({
   const doneLists = useSidebarLists([workspace, ...otherMachines.map((machine) => machine.workspace)].map((listed, index) => ({
     workspace: listed,
     enabled: !embedded && sidebarGrouping === "inbox" && !filteredProject && listReachable(index) && (doneExpanded || openLists[index].isSuccess && !openLists[index].data.pages.at(0)?.totals),
-  })), "archived");
+  })), "archived", tagFilter);
   const sidebarMachines = visibleOtherIndexes.map((otherIndex, index): SidebarMachine => {
     const machine = allOtherMachines[otherIndex];
     const list = sidebarGrouping === "inbox" ? openLists[index + 1] : null;
@@ -4957,7 +4999,7 @@ export function ChatPanel({
   const prefetchDone = () => {
     if (filteredProject) return;
     [workspace, ...otherMachines.map((machine) => machine.workspace)].forEach((listed, index) => {
-      if (listReachable(index)) void queryClient.prefetchInfiniteQuery(listed.queries.listSidebarChatSessionsQuery("archived"));
+      if (listReachable(index)) void queryClient.prefetchInfiniteQuery(listed.queries.listSidebarChatSessionsQuery("archived", tagFilter));
     });
   };
   const sessionsOptions = useMemo(() => listChatSessionsQuery(projectId), [listChatSessionsQuery, projectId]);
@@ -7381,7 +7423,7 @@ export function ChatPanel({
     !machine && project.id === projectId
       ? sessions
       : projectSessionsQueries[projectEntryIndex(project, machine)]?.data ?? EMPTY_SESSIONS;
-  const sidebarListed = (session: ChatSession) => !session.sideParentSessionId && !session.delegate && !session.swarmId;
+  const sidebarListed = (session: ChatSession) => !session.sideParentSessionId && !session.delegate && !session.swarmId && matchesChatTags(session, tagFilter);
   const pushProjectRows = (entries: typeof queriedProjectEntries, showMoreUnnamed: boolean) => {
     const projectUnnamedEntries = entries.filter((entry) => entry.project.unnamed);
     const projectNamedEntries = entries.filter((entry) => !entry.project.unnamed);
@@ -7458,7 +7500,7 @@ export function ChatPanel({
       const read: ChatSession[] = [];
       let next: SidebarChatCursor | null = null;
       do {
-        const page = await (machine?.workspace ?? workspace).queries.readSidebarChatPage("active", next, new AbortController().signal);
+        const page = await (machine?.workspace ?? workspace).queries.readSidebarChatPage({ section: "active", ...tagFilter }, next, new AbortController().signal);
         read.push(...page.sessions);
         next = page.next;
       } while (next);
@@ -7507,7 +7549,7 @@ export function ChatPanel({
     if (selected && !selected.delegate && !byId.has(selected.id) && (archived === null || selected.archived === archived)) byId.set(selected.id, selected);
     const deleted = (machine?.workspace ?? workspace).deletedSessionIds;
     const projects = machine?.projects ?? sidebarProjects;
-    const shown = (session: ChatSession) => !deleted.has(session.id) && (!filteredProject || session.projectId === filteredProject.id);
+    const shown = (session: ChatSession) => !deleted.has(session.id) && matchesChatTags(session, tagFilter) && (!filteredProject || session.projectId === filteredProject.id);
     return [...byId.values()].filter(shown).sort((a, b) => b.updatedAt - a.updatedAt).flatMap((session) => {
       const project = projects.find((project) => project.id === session.projectId);
       return project ? [{ machine, project, session }] : [];
@@ -7528,7 +7570,7 @@ export function ChatPanel({
     const query = filteredProject ? projectSessionsQueries[0] : list;
     const fetchingMore = !filteredProject && list.isFetchingNextPage;
     if (statusProject && (empty || fetchingMore || query.isError)) {
-      sidebarRows.push({ kind: "status", project: statusProject, pending: query.isPending || fetchingMore, error: query.isError, empty: emptyText,
+      sidebarRows.push({ kind: "status", project: statusProject, pending: query.isPending || fetchingMore, error: query.isError, empty: tagFilter.tags.length ? m.chat_tags_no_matches() : emptyText,
         retry: () => filteredProject ? void query.refetch() : retryList(list) });
     }
   };
@@ -7626,7 +7668,7 @@ export function ChatPanel({
   const railGhosts = useRef(new Map<string, { row: SidebarRow; top: number }>());
   const [, setRailGhostsSettled] = useState(0);
   const railReducedMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const railFilter = filteredProject?.id ?? null;
+  const railFilter = `${filteredProject?.id ?? ""}:${tagFilter.hideTags}:${tagFilter.tags.join(",")}`;
   const railSameList = railCommitted.current?.grouping === sidebarGrouping && railCommitted.current.filter === railFilter && sidebarScrollable && !railReducedMotion;
   if (!railSameList) railGhosts.current.clear();
   const railFlight = useRef(new Map<string, number>());
@@ -7849,6 +7891,7 @@ export function ChatPanel({
     },
     rename: (s, title, machine) => rename(s, title, sidebarMachine(machine)),
     setArchived: (s, archived, working, machine) => setArchived(s, archived, working, sidebarMachine(machine)),
+    setTags: (s, tags, machine) => mutPatchChatSession.run(sidebarMachine(machine)?.workspace ?? workspace, s, { tags }),
     markBelowDone: (session, machine) => void markBelowDone(session, sidebarMachine(machine)),
     markIdleDone: async () => (await idleChats()).forEach((chat) => setArchived(chat.session, true, false, chat.machine)),
     moveToProject: (s, project, machine) => {
@@ -8062,7 +8105,7 @@ export function ChatPanel({
           <div className={`flex h-full items-center px-2.25 text-sm text-subtext ${sidebarGrouping === "projects" ? "ms-5.5" : ""}`}>
             {row.error ? <Button size="small" onClick={row.retry}>{m.app_retry()}</Button>
               : row.pending ? <Spinner />
-                : row.empty ?? (sessionFilter === "archived" ? m.chat_no_archived_sessions() : m.chat_no_sessions_yet())}
+                : row.empty ?? (tagFilter.tags.length ? m.chat_tags_no_matches() : sessionFilter === "archived" ? m.chat_no_archived_sessions() : m.chat_no_sessions_yet())}
           </div>
         )}
       </div>
@@ -8097,6 +8140,7 @@ export function ChatPanel({
             selected={filteredProject}
             onSelect={selectProjectFilter}
           />}
+          <SidebarTagFilter value={tagFilter} onChange={selectTagFilter} />
           <SidebarViewMenu value={sessionFilter} onChange={setSessionFilter} grouping={sidebarGrouping} onGroupingChange={(grouping) => {
             setGroupingChosen(true);
             setSidebarGrouping(grouping);
@@ -8109,6 +8153,11 @@ export function ChatPanel({
           }} />
         </div>
       </div>
+      {tagFilter.tags.length > 0 && <div role="status" className="flex shrink-0 flex-wrap items-center gap-2 px-3 pb-1 text-xs text-subtext">
+        <span>{tagFilter.hideTags ? m.chat_tags_hide() : m.chat_tags_show()}</span>
+        <ChatTagMarks tags={tagFilter.tags} />
+        <Button variant="ghost" size="small" className="ms-auto text-xs" onClick={() => selectTagFilter(ALL_CHAT_TAGS)}>{m.chat_tags_show_all()}</Button>
+      </div>}
       <div className="relative flex-1 min-h-0"
         onKeyDown={(event) => {
           if (event.defaultPrevented || event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -8309,6 +8358,7 @@ export function ChatPanel({
               <Pencil size={16} />
             </IconButton>
           )}
+          {activeSession && <ChatTagsButton tags={activeSession.tags} onChange={(tags) => mutPatchChatSession.run(workspace, activeSession, { tags })} />}
           {embedded && activeSession && !hideDelete && (
             <IconButton aria-label={m.side_chat_delete()} data-tip={m.side_chat_delete()} onClick={() => removeSession(activeSession)}>
               <Trash2 size={16} />

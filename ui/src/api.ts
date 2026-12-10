@@ -1774,6 +1774,7 @@ export interface ChatSession {
   reasoningLevel: string | null;
   archived: boolean;
   sideParentSessionId?: string | null;
+  tags?: ChatTag[];
   delegate?: {
     parentId: string;
     depth: number;
@@ -1806,6 +1807,7 @@ export interface ChatSession {
 export interface ChatSessionPatch {
   title?: string;
   archived?: boolean;
+  tags?: ChatTag[];
   notifyParent?: false;
   planMode?: boolean;
   goal?: string | null;
@@ -1847,6 +1849,9 @@ export interface ChatSearchPage {
   requiresLongerQuery: boolean;
 }
 export interface SidebarChatCursor { updatedAt: number; id: string }
+export type ChatTag = "red" | "orange" | "yellow" | "green" | "blue" | "purple" | "gray";
+export interface ChatTagFilter { tags: ChatTag[]; hideTags: boolean }
+export interface SidebarChatFilter extends ChatTagFilter { section: "active" | "archived" | "all" }
 export interface SidebarChatTotals { active: number; archived: number }
 export interface SidebarCard { sessionId: string; session: ChatSession | null; atWork: boolean }
 export interface SidebarChatPage { sessions: ChatSession[]; next: SidebarChatCursor | null; total?: number; totals?: SidebarChatTotals }
@@ -3046,9 +3051,10 @@ export function createApi(
     return get<ChatSearchPage>(`/api/search?${params}`, signal);
   };
 
-  const listSidebarChatSessions = (filter: "active" | "archived" | "all", before: SidebarChatCursor | null, signal?: AbortSignal) => {
+  const listSidebarChatSessions = (filter: SidebarChatFilter, before: SidebarChatCursor | null, signal?: AbortSignal) => {
     const params = new URLSearchParams({ scope: "sidebar" });
-    if (filter !== "all") params.set("archived", String(filter === "archived"));
+    if (filter.section !== "all") params.set("archived", String(filter.section === "archived"));
+    if (filter.tags.length) { params.set("tags", filter.tags.join(",")); params.set("hideTags", String(filter.hideTags)); }
     if (before) { params.set("beforeUpdatedAt", String(before.updatedAt)); params.set("beforeId", before.id); }
     return get<SidebarChatPage>(`/api/chat/sessions?${params}`, signal);
   };

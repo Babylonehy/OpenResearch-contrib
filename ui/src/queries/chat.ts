@@ -10,6 +10,7 @@ import { CancelledError, InfiniteQueryObserver, infiniteQueryOptions, notifyMana
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type * as api from "../api";
 import type { ShownRun } from "../runMonitor/types";
+import { ALL_CHAT_TAGS, matchesChatTags } from "../chatTags";
 
 export function createChatQueries(
   client: WorkspaceClient,
@@ -152,12 +153,15 @@ export function createChatQueries(
     } finally { off(); }
   }
 
-  const listSidebarChatSessionsQuery = (filter: SidebarFilter) => infiniteQueryOptions({
-    queryKey: workspaceKey("listSidebarChatSessions", filter),
-    queryFn: ({ pageParam, signal }) => readSidebarChatPage(filter, pageParam, signal),
-    initialPageParam: null as api.SidebarChatCursor | null,
-    getNextPageParam: (page) => page.next ?? undefined,
-  });
+  const listSidebarChatSessionsQuery = (section: SidebarFilter["section"], tags: api.ChatTagFilter = ALL_CHAT_TAGS) => {
+    const filter: SidebarFilter = { section, ...tags };
+    return infiniteQueryOptions({
+      queryKey: workspaceKey("listSidebarChatSessions", filter),
+      queryFn: ({ pageParam, signal }) => readSidebarChatPage(filter, pageParam, signal),
+      initialPageParam: null as api.SidebarChatCursor | null,
+      getNextPageParam: (page) => page.next ?? undefined,
+    });
+  };
 
   const citedMessageQuery = (cited: string) => queryOptions({
     queryKey: workspaceKey("citedMessage", cited),
@@ -265,12 +269,12 @@ function inChatTurn<T>(id: string, ws: Workspace, sessionId: string, write: () =
   return turn.run(write);
 }
 
-type SidebarFilter = "active" | "archived" | "all";
+type SidebarFilter = api.SidebarChatFilter;
 type SidebarList = InfiniteData<SidebarChatPage>;
 
-export function useSidebarLists(lists: { workspace: Workspace; enabled: boolean }[], filter: SidebarFilter) {
+export function useSidebarLists(lists: { workspace: Workspace; enabled: boolean }[], filter: SidebarFilter["section"], tags: api.ChatTagFilter = ALL_CHAT_TAGS) {
   const queryClient = useQueryClient();
-  const options = lists.map(({ workspace, enabled }) => ({ ...workspace.queries.listSidebarChatSessionsQuery(filter), enabled }));
+  const options = lists.map(({ workspace, enabled }) => ({ ...workspace.queries.listSidebarChatSessionsQuery(filter, tags), enabled }));
   const identities = lists.map(({ workspace }) => workspace.identity).join("\0");
   const createObservers = () => options.map((option) => new InfiniteQueryObserver(queryClient, option));
   const created = useRef<{ queryClient: QueryClient; identities: string; observers: ReturnType<typeof createObservers> } | null>(null);
@@ -299,7 +303,7 @@ const pendingWrites = new Map<unknown, Map<string, PendingWrite[]>>();
 const pendingIn = (identity: unknown) => pendingWrites.get(identity) ?? new Map<string, PendingWrite[]>();
 
 function putSidebarRow(data: SidebarList, filter: SidebarFilter, id: string, row: ChatSession | null, atWork = false): SidebarList {
-  const belongs = row !== null && (filter === "all" || row.archived === (filter === "archived"));
+  const belongs = row !== null && (filter.section === "all" || row.archived === (filter.section === "archived")) && matchesChatTags(row, filter);
   const listed = data.pages.some((page) => page.sessions.some((session) => session.id === id));
   if (listed) {
     return {
@@ -342,10 +346,11 @@ function withPendingMoves(identity: unknown, totals: SidebarChatTotals): Sidebar
 }
 
 function withCounts(data: SidebarList, filter: SidebarFilter, totals: SidebarChatTotals): SidebarList {
+  if (filter.tags.length) return data;
   const first = data.pages.at(0);
   if (!first) return data;
   const rest = data.pages.slice(1);
-  const total = filter === "all" ? totals.active + totals.archived : totals[filter];
+  const total = filter.section === "all" ? totals.active + totals.archived : totals[filter.section];
   return { ...data, pages: [{ ...first, total, totals }, ...rest] };
 }
 
@@ -355,8 +360,8 @@ function shiftCounts(data: SidebarList, filter: SidebarFilter, archived: boolean
   const rest = data.pages.slice(1);
   const step = archived ? 1 : -1;
   if (first.totals) return withCounts(data, filter, { active: first.totals.active - step, archived: first.totals.archived + step });
-  if (first.total === undefined || filter === "all") return data;
-  return { ...data, pages: [{ ...first, total: first.total + (filter === "archived" ? step : -step) }, ...rest] };
+  if (first.total === undefined || filter.section === "all") return data;
+  return { ...data, pages: [{ ...first, total: first.total + (filter.section === "archived" ? step : -step) }, ...rest] };
 }
 
 export function editSidebarLists(client: QueryClient, family: QueryKey, edit: (data: SidebarList, filter: SidebarFilter) => SidebarList) {
@@ -392,6 +397,7 @@ export function applySidebarCards(client: QueryClient, scope: QueryKey, { cards,
   const counts = withPendingMoves(identity, totals);
   editSidebarLists(client, [...scope, "listSidebarChatSessions"], (data, filter) =>
     withCounts(cards.reduce((list, card) => putCard(identity, list, filter, card), data), filter, counts));
+  void client.invalidateQueries({ queryKey: [...scope, "listSidebarChatSessions"], predicate: (query) => (query.queryKey.at(-1) as SidebarFilter).tags.length > 0 });
 }
 
 function replaySidebarCards(client: QueryClient, queryKey: QueryKey, cards: SidebarCard[], cardTotals: SidebarChatTotals | undefined) {

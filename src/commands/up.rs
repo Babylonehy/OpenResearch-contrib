@@ -9867,6 +9867,9 @@ struct SessionsQuery {
     project_id: Option<String>,
     scope: Option<String>,
     archived: Option<bool>,
+    tags: Option<String>,
+    #[serde(default)]
+    hide_tags: bool,
     before_updated_at: Option<i64>,
     before_id: Option<String>,
 }
@@ -9903,10 +9906,10 @@ fn sidebar_row_json(
     Ok(value)
 }
 
-fn sidebar_totals(store: &Store) -> Result<Value> {
+fn sidebar_totals(store: &Store, tags: i32, hide_tags: bool) -> Result<Value> {
     Ok(json!({
-        "active": store.count_sidebar_chat_sessions(Some(false))?,
-        "archived": store.count_sidebar_chat_sessions(Some(true))?,
+        "active": store.count_sidebar_chat_sessions(Some(false), tags, hide_tags)?,
+        "archived": store.count_sidebar_chat_sessions(Some(true), tags, hide_tags)?,
     }))
 }
 
@@ -10025,14 +10028,14 @@ async fn publish_sidebar_rows(
                     }
                 }
             }
-            let totals = sidebar_totals(&store)?;
+            let totals = sidebar_totals(&store, 0, false)?;
             let live: Vec<&str> = busy
                 .iter()
                 .chain(background.keys())
                 .map(String::as_str)
                 .collect();
             let at_work: HashSet<String> = store
-                .sidebar_chat_sessions_at_work(None, &live)?
+                .sidebar_chat_sessions_at_work(None, &live, 0, false)?
                 .into_iter()
                 .map(|session| session.id)
                 .collect();
@@ -10203,12 +10206,22 @@ async fn list_chat_sessions(
         .unwrap_or(Value::Null);
     let store = Store::open()?;
     if q.scope.as_deref() == Some("sidebar") {
+        let colors: Vec<String> = q
+            .tags
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .filter(|tag| !tag.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let tags = crate::store::chat_tag_mask(&colors).map_err(bad_request)?;
         let before = match (q.before_updated_at, q.before_id.as_deref()) {
             (Some(at), Some(id)) => Some((at, id)),
             (None, None) => None,
             _ => return Err(bad_request("both cursor fields are required")),
         };
-        let mut sessions = store.list_sidebar_chat_sessions(q.archived, before)?;
+        let mut sessions =
+            store.list_sidebar_chat_sessions(q.archived, before, tags, q.hide_tags)?;
         let has_more = sessions.len() > 50;
         sessions.truncate(50);
         let next = sessions
@@ -10223,7 +10236,9 @@ async fn list_chat_sessions(
                 .chain(background.keys())
                 .map(String::as_str)
                 .collect();
-            for session in store.sidebar_chat_sessions_at_work(q.archived, &live)? {
+            for session in
+                store.sidebar_chat_sessions_at_work(q.archived, &live, tags, q.hide_tags)?
+            {
                 if !sessions.iter().any(|listed| listed.id == session.id) {
                     sessions.push(session);
                 }
@@ -10244,8 +10259,8 @@ async fn list_chat_sessions(
         return Ok(Json(json!({
             "sessions": sessions,
             "next": next,
-            "total": store.count_sidebar_chat_sessions(q.archived)?,
-            "totals": sidebar_totals(&store)?,
+            "total": store.count_sidebar_chat_sessions(q.archived, tags, q.hide_tags)?,
+            "totals": sidebar_totals(&store, tags, q.hide_tags)?,
         })));
     }
     let sessions = match (q.project_id.as_deref(), q.scope.as_deref()) {
@@ -10690,6 +10705,7 @@ async fn create_chat_session(
         plan_reset_pending: false,
         reasoning_level: nonempty(req.reasoning_level),
         archived: false,
+        color_tags: 0,
         context_usage_json: None,
         bootstrap_context: None,
         goal: None,
@@ -10872,6 +10888,7 @@ struct UpdateChatSessionReq {
     service_tier: Option<String>,
     reasoning_level: Option<String>,
     archived: Option<bool>,
+    tags: Option<Vec<String>>,
     title: Option<String>,
     plan_mode: Option<bool>,
     permission_mode: Option<String>,
@@ -11001,6 +11018,12 @@ async fn update_chat_session(
     Json(req): Json<UpdateChatSessionReq>,
 ) -> ApiResult {
     reject_if_moving(&state)?;
+    let tag_mask = req
+        .tags
+        .as_ref()
+        .map(|tags| crate::store::chat_tag_mask(tags))
+        .transpose()
+        .map_err(bad_request)?;
     let session = if req.agent.is_some() || req.harness.is_some() || req.profile.is_some() {
         let current = Store::open()?
             .get_chat_session(&id)?
@@ -11074,6 +11097,18 @@ async fn update_chat_session(
             .chat
             .set_title(&id, title)
             .await?
+            .ok_or_else(|| not_found("chat session"))?
+    } else if let Some(tags) = tag_mask {
+        let store = Store::open()?;
+        let current = store
+            .get_chat_session(&id)?
+            .ok_or_else(|| not_found("chat session"))?;
+        let _admission = state.admit_project(&current.project_id)?;
+        store.set_chat_session_tags(&id, tags)?;
+        state
+            .chat
+            .emit_session(store.get_chat_session(&id)?)
+            .await
             .ok_or_else(|| not_found("chat session"))?
     } else if let Some(archived) = req.archived {
         if archived {

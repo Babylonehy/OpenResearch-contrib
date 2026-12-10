@@ -1,0 +1,1 @@
+ALTER TABLE chat_sessions ADD COLUMN color_tags INTEGER NOT NULL DEFAULT 0 CHECK (color_tags BETWEEN 0 AND 127);

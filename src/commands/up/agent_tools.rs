@@ -1499,6 +1499,8 @@ async fn chats(state: &AppState, caller: &StoredChatSession, args: &Value) -> Re
                 let page = store.list_sidebar_chat_sessions(
                     Some(false),
                     before.as_ref().map(|(at, id)| (*at, id.as_str())),
+                    0,
+                    false,
                 )?;
                 let more = page.len() > 50;
                 for session in page.into_iter().take(50) {
@@ -1519,7 +1521,7 @@ async fn chats(state: &AppState, caller: &StoredChatSession, args: &Value) -> Re
         }
         (Some("working"), _, _) => {
             let live: Vec<&str> = listing.activity.live().collect();
-            let mut sessions = store.sidebar_chat_sessions_at_work(Some(false), &live)?;
+            let mut sessions = store.sidebar_chat_sessions_at_work(Some(false), &live, 0, false)?;
             sessions.sort_by_key(|session| std::cmp::Reverse(session.created_at));
             for session in &sessions {
                 let (line, working) = listing.line(session, None)?;
