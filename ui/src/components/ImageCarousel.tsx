@@ -21,7 +21,7 @@ export function ImageCarousel({ children }: { children: ReactNode }) {
     setExpanded(open);
     if (!open) requestAnimationFrame(() => region.current?.focus());
   } }}>
-    <div ref={region} className="mt-6 mb-3 outline-none" role="region" tabIndex={0} aria-label={m.media_preview_images()}
+    <div ref={region} className="mt-6 mb-3 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-focus focus-visible:outline-offset-2" role="region" tabIndex={0} aria-label={m.media_preview_images()}
     onKeyDown={(event) => {
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();

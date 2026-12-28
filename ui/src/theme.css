@@ -181,7 +181,7 @@
   /* Fills over the sidebar material (app.css). Literal rgb, not color-mix: macOS 11 WebKit. */
   --material-veil: rgb(255 255 255 / 40%);
   /* `--border` and `--border-variant` over `--base`, translucent so they tint the material too. */
-  --material-border: rgb(0 0 0 / 17%);
+  --material-border: rgb(0 0 0 / 42%);
   --material-border-variant: rgb(0 0 0 / 10%);
   --material-hover: color-mix(in srgb, var(--text) 6%, transparent);
   --material-selected: color-mix(in srgb, var(--text) 11%, transparent);
@@ -191,11 +191,11 @@
   --selection-text: #161616;
   --code-selection: var(--selection-background);
   --text: #171717;
-  --subtext: #737373;
+  --subtext: #575757;
   /* Sidebar chat titles: unread at full contrast, read halfway from subtext to it. */
   --title-read: #3a3a3a;
   --title-unread: #000000;
-  --muted: #a1a1a1;
+  --muted: #696969;
   --primary: #9a2036;
   --button-hover: rgb(0 0 0 / 10%);
   --button-active: rgb(0 0 0 / 16%);
@@ -203,7 +203,7 @@
   --primary-active: #671625;
   --danger-hover: #f7dadc;
   --danger-active: #f4cccf;
-  --border: #d4d4d4;
+  --border: #858585;
   --border-variant: #e5e5e5;
 
   --accent-orange: #da642c;
@@ -276,7 +276,7 @@
   --readable-wide: 1100px;
   /* The side gap `full` keeps instead of a cap. */
   --readable-offset: 4rem;
-  --border-strong: var(--border);
+  --border-strong: #6b6b6b;
   --focus: color-mix(in oklab, var(--text) 60%, var(--base));
   --focus-border: color-mix(in oklab, var(--text) 40%, var(--border));
   --focus-ring: color-mix(in oklab, var(--text) 8%, transparent);
@@ -344,7 +344,7 @@
 
 :root[data-theme="dark"] {
   --material-veil: rgb(24 24 24 / 40%);
-  --material-border: rgb(255 255 255 / 17%);
+  --material-border: rgb(255 255 255 / 42%);
   --material-border-variant: rgb(255 255 255 / 10%);
   --base: #181818;
   --canvas: #1c1c1c;
@@ -358,10 +358,10 @@
   --code-selection: var(--selection-background);
   --editor-selection: rgb(255 255 255 / 14%);
   --text: #dcdcdc;
-  --subtext: #9e9e9e;
+  --subtext: #ababab;
   --title-read: #cfcfcf;
   --title-unread: #ffffff;
-  --muted: #737373;
+  --muted: #949494;
   --primary: #ffb3ad;
   --button-hover: rgb(255 255 255 / 12%);
   --button-active: rgb(255 255 255 / 18%);
@@ -370,9 +370,9 @@
   --danger-hover: #47272b;
   --danger-active: #513036;
   --lineage: #8eafd2;
-  --border: #404040;
+  --border: #767676;
   --border-variant: #303030;
-  --border-strong: #5a5a5a;
+  --border-strong: #8f8f8f;
 
   --accent-amber: #e67e22;
   --ink-amber: #f0a64b;

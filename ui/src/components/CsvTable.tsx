@@ -178,7 +178,7 @@ export function CsvTable({
         role="region"
         aria-label={fileName}
         tabIndex={0}
-        className="csv-table-scroll flex-1 min-h-0 overflow-auto outline-none"
+        className="csv-table-scroll flex-1 min-h-0 overflow-auto outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-focus focus-visible:-outline-offset-2"
         onScroll={(event) =>
           onScrollPositionChange?.({
             top: Math.max(0, event.currentTarget.scrollTop),

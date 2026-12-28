@@ -119,7 +119,7 @@ export function SidebarProjectFilter({
                   placeholder={m.project_picker_search()}
                   autoComplete="off"
                   spellCheck={false}
-                  className="min-w-0 flex-1 border-0 bg-transparent px-0 py-2 text-sm outline-none placeholder:text-muted"
+                  className="min-w-0 flex-1 rounded-sm border-0 bg-transparent px-0 py-2 text-sm outline-none placeholder:text-muted focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-focus focus-visible:-outline-offset-2"
                   onChange={(event) => setFilter(event.target.value)}
                   onKeyDown={(event) => {
                     if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
