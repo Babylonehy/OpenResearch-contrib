@@ -5,9 +5,9 @@ export type BadgeVariant = "default" | "success" | "error" | "warning";
 
 const VARIANTS: Record<BadgeVariant, string> = {
   default: "border-transparent bg-surface text-subtext",
-  success: "border-accent-green bg-accent-green-subtle text-accent-green",
-  error: "border-accent-red bg-accent-red-subtle text-accent-red",
-  warning: "border-accent-amber bg-accent-amber-subtle text-accent-amber",
+  success: "border-accent-green bg-accent-green-subtle text-ink-green",
+  error: "border-accent-red bg-accent-red-subtle text-ink-red",
+  warning: "border-accent-amber bg-accent-amber-subtle text-ink-amber",
 };
 
 export function Badge({ variant = "default", size = "default", className, ...props }: HTMLAttributes<HTMLSpanElement> & { variant?: BadgeVariant; size?: "default" | "small" }) {

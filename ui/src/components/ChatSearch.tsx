@@ -158,7 +158,7 @@ export const ChatSearch = memo(({ projectId, sessionId, projects, assistantLabel
         <Search size={16} className="mx-1 shrink-0 text-muted" aria-hidden="true" />
         <input ref={field} type="text" role="combobox" aria-label={m.chat_search_title()} aria-keyshortcuts="Control+f Meta+f" aria-autocomplete="list" aria-expanded={expanded && hits.length > 0} aria-controls={expanded && hits.length ? listId : undefined} aria-activedescendant={expanded && hits[selected] ? `${listId}-${selected}` : undefined} aria-describedby={statusId}
           maxLength={256} autoComplete="off" spellCheck={false} value={value} placeholder={m.chat_search_placeholder()}
-          className="h-8 w-full min-w-0 border-0 bg-transparent px-1 text-base text-text outline-none"
+          className="h-8 w-full min-w-0 rounded-sm border-0 bg-transparent px-1 text-base text-text outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-focus focus-visible:-outline-offset-2"
           onChange={(event) => { queuedOpen.current = false; setValue(event.target.value); setSelectedId(null); setExpanded(true); }}
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;

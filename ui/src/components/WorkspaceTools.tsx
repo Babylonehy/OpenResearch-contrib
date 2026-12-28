@@ -216,7 +216,7 @@ function SideChatPicker({ sideChats, onSelect, onRename, onDelete }: {
                 <Search size={14} aria-hidden="true" className="shrink-0 text-muted" />
                 <input ref={searchRef} data-side-chat-nav type="text" aria-label={m.side_chat_search()} placeholder={m.side_chat_search()}
                   value={filter} onChange={(event) => setFilter(event.target.value)}
-                  className="min-w-0 flex-1 border-0 bg-transparent px-0 py-1 text-sm outline-none placeholder:text-muted" />
+                  className="min-w-0 flex-1 rounded-sm border-0 bg-transparent px-0 py-1 text-sm outline-none placeholder:text-muted focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-focus focus-visible:-outline-offset-2" />
               </div>
               <div className="min-h-0 overflow-y-auto pt-1">
                 {visible.length === 0 && <div className="px-2 py-2 text-sm text-subtext" role="status">{m.onboarding_not_found()}</div>}

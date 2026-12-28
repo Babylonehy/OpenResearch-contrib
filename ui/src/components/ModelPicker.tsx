@@ -644,7 +644,7 @@ export function ModelPicker({
                       event.preventDefault();
                       event.currentTarget.closest(".model-menu")?.querySelector<HTMLElement>("[data-row] [data-nav]")?.click();
                     }}
-                    className="min-w-0 flex-1 border-0 bg-transparent px-3 py-2 text-sm outline-none"
+                    className="min-w-0 flex-1 rounded-sm border-0 bg-transparent px-3 py-2 text-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-focus focus-visible:-outline-offset-2"
                   />
                   <IconButton
                     type="button"
@@ -1140,7 +1140,7 @@ export function OptionPicker({
             buttonRef.current?.focus();
             menuAction.onSelect();
           }}><span className="flex items-center gap-2"><Plus size={14} />{menuAction.label}</span></MenuItem>}
-          {searchPlaceholder && <input autoFocus={!openedByHover.current} aria-label={searchPlaceholder} placeholder={searchPlaceholder} value={filter} onChange={(e) => setFilter(e.target.value)} className={cn("mb-2 shrink-0 border-b border-border bg-background px-2 py-2 text-sm outline-none", menuAction && "mt-1.5")} />}
+          {searchPlaceholder && <input autoFocus={!openedByHover.current} aria-label={searchPlaceholder} placeholder={searchPlaceholder} value={filter} onChange={(e) => setFilter(e.target.value)} className={cn("mb-2 shrink-0 rounded-sm border-b border-border bg-background px-2 py-2 text-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-focus focus-visible:-outline-offset-2", menuAction && "mt-1.5")} />}
           <div className="min-h-0 overflow-y-auto">
           {pinned && (
             <>

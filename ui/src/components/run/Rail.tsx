@@ -1,3 +1,5 @@
+import { autoDir } from "../../i18n";
+import { m } from "../../paraglide/messages.js";
 import { TONE_BG, type RunModel } from "../../runMonitor/model";
 import { Tooltip } from "../ui";
 import { cn } from "../ui/cn";
@@ -29,6 +31,7 @@ export function Rail({ model, kind, hover = false }: { model: RunModel; kind: "e
       <div
         className={cn("flex", kind === "bar" ? "h-1.5 gap-px overflow-hidden rounded-full" : kind === "thick" ? "h-1" : "h-[3px]")}
         role="progressbar"
+        aria-label={model.name ? `${autoDir(model.name)} — ${m.app_progress()}` : m.app_progress()}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={bar.whole === null ? undefined : Math.round(bar.whole * 100)}

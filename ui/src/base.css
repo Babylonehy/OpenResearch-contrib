@@ -71,13 +71,26 @@ select {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 6px 10px;
-  outline: none;
 }
 
 input:focus,
 textarea:focus,
 select:focus {
   border-color: var(--focus-border);
+}
+
+input:focus:not(:focus-visible),
+textarea:focus:not(:focus-visible),
+select:focus:not(:focus-visible) {
+  outline: none;
+}
+
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  border-color: var(--focus-border);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 input::placeholder,
