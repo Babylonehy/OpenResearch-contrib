@@ -9,7 +9,6 @@ import { LitSourceLogo } from "./LitSourceLogo";
 
 import { useQuery } from "@tanstack/react-query";
 import { useMutate } from "@clo/react-mutation";
-import { Terminal as Xterm } from "@xterm/xterm";
 
 import { m } from "../paraglide/messages.js";
 import { mutCompleteOnboarding, mutInstallGit, mutUpdateUiState } from "../queries/settings";
@@ -166,6 +165,7 @@ export function Onboarding(props: OnboardingProps) {
     setFreeModels({ installing: true, error: null });
     setFinishError(null);
     const task = (async () => {
+      const { Terminal: Xterm } = await import("@xterm/xterm");
       await new Promise<void>((resolve, reject) => {
         const socket = new WebSocket(socketUrl("/api/harnesses/setup?harness=opencode&action=install&trigger=automatic"));
         socket.binaryType = "arraybuffer";
