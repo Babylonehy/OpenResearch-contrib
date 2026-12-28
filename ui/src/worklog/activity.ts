@@ -36,6 +36,7 @@ export interface ToolActivity {
   runIds?: string[];
   experimentIds?: string[];
   spawnedSessionIds?: string[];
+  review?: boolean;
   runLabel?: (experiment: string) => string;
   runProgressLabel?: (experiment: string) => string;
   aside?: boolean;
@@ -98,6 +99,12 @@ function nativeOrxSkillPath(tool: string, skillName: string): string | null {
   if (tool === "skill") return `.opencode/skills/${skillName}/SKILL.md`;
   return null;
 }
+
+const AUTO_REVIEWER_LABELS: Record<string, (() => string) | undefined> = {
+  denied: m.activity_auto_reviewer_denied,
+  timedOut: m.activity_auto_reviewer_timed_out,
+  aborted: m.activity_auto_reviewer_stopped,
+};
 
 const GUIDE_LABELS: Record<string, [done: () => string, progress: () => string] | undefined> = {
   "orx-agent-delegation": [m.activity_guide_delegation, m.activity_guide_delegation_progress],
@@ -340,6 +347,13 @@ function computeToolActivity(part: ChatPart): ToolActivity {
       return { kind: "edit", icon: "image", label: m.activity_generated_image(), progressLabel: m.activity_generating_image() };
     case "error":
       return { kind: "command", label: m.chat_panel_tool_failed() };
+    case "approval_review":
+      return {
+        kind: "command",
+        icon: "stop",
+        label: (AUTO_REVIEWER_LABELS[inputString(normalizedInput, "status") ?? ""] ?? m.activity_auto_reviewer_failed)(),
+        aside: true,
+      };
     case "importedchat":
       return { kind: "project", icon: "import", label: m.activity_imported_chat(), aside: true };
     case "contextcompaction":
@@ -380,10 +394,43 @@ const TOOL_ALIASES = new Map([
   ["web_search", "websearch"],
 ]);
 
+function formatVideoTimestamp(seconds: number): string {
+  const total = Math.max(0, Math.floor(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = String(total % 60).padStart(2, "0");
+  return hours > 0 ? `${hours}:${String(minutes).padStart(2, "0")}:${secs}` : `${minutes}:${secs}`;
+}
+
+function videoToolActivity(name: string, input: Record<string, unknown>): ToolActivity | null {
+  if (!name.startsWith("video_understanding.")) return null;
+  const args = (typeof input.arguments === "object" && input.arguments !== null
+    ? input.arguments
+    : input) as Record<string, unknown>;
+  let detail = "";
+  if (name === "video_understanding.get_metadata") {
+    const rawPath = typeof args.path === "string" ? args.path : "";
+    detail = rawPath ? ltr(rawPath.split(/[/\\]/).pop() || rawPath) : "";
+  } else if (name === "video_understanding.video_view") {
+    const start = typeof args.start === "number" && Number.isFinite(args.start) ? args.start : null;
+    const end = typeof args.end === "number" && Number.isFinite(args.end) ? args.end : null;
+    if (start !== null && end !== null) detail = ltr(`${formatVideoTimestamp(start)}-${formatVideoTimestamp(end)}`);
+    else if (start !== null && start > 0) detail = ltr(`${formatVideoTimestamp(start)}+`);
+  }
+  return {
+    kind: "read",
+    icon: "film",
+    label: detail ? m.activity_inspected_video_range({ range: detail }) : m.activity_inspected_video(),
+    progressLabel: detail ? m.activity_inspecting_video_range({ range: detail }) : m.activity_inspecting_video(),
+  };
+}
+
 function otherActivity(tool: string, title: string | undefined, input: Record<string, unknown>, detail: string | null): ToolActivity {
   const mcp = /^mcp__(.+?)__(.+)$/.exec(tool) ?? /^([\w-]+):([\w.-]+)$/.exec(tool);
   if (mcp) {
     const [, server, name] = mcp;
+    const video = videoToolActivity(name, input);
+    if (video) return video;
     return {
       kind: "command",
       icon: "plug",
@@ -482,12 +529,15 @@ function orxToolActivity(tool: string, input: Record<string, unknown>, output: s
       const model = inputString(input, "model");
       const title = inputString(input, "title");
       const named = model ? ltr(model) : null;
-      const activity = title && named
+      const review = input.review === true;
+      const activity = review
+        ? chat("users", m.activity_started_progress_review(), m.activity_starting_progress_review())
+        : title && named
         ? chat("users", m.activity_delegated_to({ title: autoDir(title), model: named }), m.activity_delegating_to({ title: autoDir(title), model: named }))
         : named
           ? chat("users", m.activity_delegated_task_to({ model: named }), m.activity_delegating_task_to({ model: named }))
           : chat("users", m.chat_panel_delegated_a_task_to_a_new_agent(), m.activity_delegating());
-      return { ...activity, spawnedSessionIds: spawnedSessionIds(output) };
+      return { ...activity, spawnedSessionIds: spawnedSessionIds(output), review };
     }
     case "send":
       return chat("send", m.activity_messaged_chat(), m.activity_messaging_chat());

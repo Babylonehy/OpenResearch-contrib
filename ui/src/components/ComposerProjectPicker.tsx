@@ -4,11 +4,13 @@ import { DirectionProvider } from "@base-ui/react/direction-provider";
 import { Menu } from "@base-ui/react/menu";
 import { Popover } from "@base-ui/react/popover";
 import { Check, ChevronDown, Import, MessageCircleDashed, Search, Server, Settings } from "lucide-react";
-import type { Project, ProjectActivity } from "../api";
+import type { Project } from "../api";
+import type { ProjectActivity, RemoteSessionInfo } from "../api.gen";
 import { m } from "../paraglide/messages.js";
 import type { Workspace } from "../workspace";
 import { useMachines } from "../machineSelection";
 import { ProjectIconTile } from "./ProjectIcon";
+import { machineStatus } from "./MachineStatus";
 import { MachineIcon } from "./RemoteIcon";
 import { Button, IconButton, MENU_LABEL, MenuItem, Spinner, Tooltip, showAlert } from "./ui";
 
@@ -17,6 +19,7 @@ export interface MachineProjectGroup {
   key: string;
   label: string;
   workspace: Workspace | null;
+  session: RemoteSessionInfo | null;
   connected: boolean;
   projects: Project[];
   activity: ProjectActivity[];
@@ -79,13 +82,17 @@ export function ComposerProjectPicker({
     ? machineGroups!.find((group) => group.id === activeMachineId) ?? machineGroups![0]
     : null;
 
-  const sortGroupProjects = (groupProjects: Project[], groupActivity: ProjectActivity[], isCurrentMachine: boolean) => {
+  const recency = (groupActivity: ProjectActivity[]) => {
     const lastActivity = new Map(groupActivity.map((row) => [row.projectId, row.lastActivityAt]));
-    return groupProjects
-      .filter((project) => !project.unnamed)
-      .sort((a, b) =>
-        Number(isCurrentMachine && b.id === projectId) - Number(isCurrentMachine && a.id === projectId)
-        || Math.max(lastActivity.get(b.id) ?? 0, b.updatedAt) - Math.max(lastActivity.get(a.id) ?? 0, a.updatedAt));
+    return (project: Project) => Math.max(lastActivity.get(project.id) ?? 0, project.updatedAt);
+  };
+  const sortGroupProjects = (groupProjects: Project[], groupActivity: ProjectActivity[]) => {
+    const recent = recency(groupActivity);
+    return groupProjects.filter((project) => !project.unnamed).sort((a, b) => recent(b) - recent(a));
+  };
+  const groupRecency = (group: MachineProjectGroup) => {
+    const recent = recency(group.activity);
+    return group.connected ? Math.max(0, ...group.projects.map(recent)) : -1;
   };
 
   const current = projects.find((project) => project.id === projectId);
@@ -93,9 +100,9 @@ export function ComposerProjectPicker({
   const query = filter.trim().toLowerCase();
 
   const groupedMatches = multiMachine
-    ? machineGroups!.map((group) => {
+    ? [...machineGroups!].sort((a, b) => groupRecency(b) - groupRecency(a)).map((group) => {
         const isCurrent = group.id === activeMachineId;
-        const sorted = group.connected ? sortGroupProjects(group.projects, group.activity, isCurrent) : [];
+        const sorted = group.connected ? sortGroupProjects(group.projects, group.activity) : [];
         const matched = query
           ? sorted.filter((project) => project.name.toLowerCase().includes(query) || group.label.toLowerCase().includes(query))
           : sorted;
@@ -105,7 +112,7 @@ export function ComposerProjectPicker({
 
   const singleMatches = !multiMachine
     ? (() => {
-        const recent = sortGroupProjects(projects, activity, true);
+        const recent = sortGroupProjects(projects, activity);
         return query ? recent.filter((project) => project.name.toLowerCase().includes(query)) : recent;
       })()
     : [];
@@ -235,6 +242,7 @@ export function ComposerProjectPicker({
                     {groupedMatches!.map(({ group, isCurrent, matched }) => {
                       const showDisconnected = !group.connected && (!query || group.label.toLowerCase().includes(query));
                       if (matched.length === 0 && !showDisconnected) return null;
+                      const status = machineStatus(group.session);
                       return (
                         <div key={group.key} className="mb-1 last:mb-0">
                           <div className="flex items-center gap-1.5 px-2 pt-1.5 pb-1 text-xs font-medium text-muted">
@@ -243,7 +251,7 @@ export function ComposerProjectPicker({
                           </div>
                           {showDisconnected ? (
                             <div className="flex items-center justify-between gap-2 px-2 py-1 text-xs text-subtext">
-                              <span>{m.remote_machine_disconnected()}</span>
+                              <span>{status.label}</span>
                               {onConnectMachine && (
                                 <Button
                                   type="button"
@@ -253,7 +261,7 @@ export function ComposerProjectPicker({
                                   onClick={() => void connectGroup(group.key)}
                                 >
                                   {connectingHost === group.key && <Spinner />}
-                                  {m.settings_connect()}
+                                  {status.action ?? m.settings_connect()}
                                 </Button>
                               )}
                             </div>
@@ -337,7 +345,7 @@ function DraftMachinePicker({
               >
                 <MachineGroupMark group={group} />
                 <span dir="auto" className="min-w-0 flex-1 truncate">{group.label}</span>
-                {!group.connected && <span className="shrink-0 text-xs text-muted">{m.remote_machine_disconnected()}</span>}
+                {!group.connected && <span className="shrink-0 text-xs text-muted">{machineStatus(group.session).label}</span>}
                 {group.key === current.key && <Check size={14} aria-hidden="true" className="shrink-0 text-subtext" />}
               </Menu.Item>
             ))}

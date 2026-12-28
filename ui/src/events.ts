@@ -3,22 +3,17 @@ import { useEffect, useRef } from "react";
 
 import type {
   ChatMessage,
-  ChatReport,
   ChatSession,
-  ContextUsage,
-  Experiment,
   HarnessId,
-  OverleafLiveStatus,
   Project,
-  EngineHost,
   QueuedMessage,
   Run,
   SidebarCard,
-  SidebarChatTotals,
-  UpdateStatus,
 } from "./api";
+import type { OverleafLiveStatus, SidebarTotals, UpdateStatus, LocalExperiment, HostView, ContextUsage } from "./api.gen";
 import type { RunMonitorEvent } from "./runMonitor/types";
 import type { SettingsSection } from "./workspaceState";
+import { openEventFeed } from "./eventSocket";
 
 export interface RunLogEvent {
   generation?: string;
@@ -29,19 +24,18 @@ export interface RunLogEvent {
 
 type LogListener = (ev: RunLogEvent) => void;
 
-type HostListener = (host: EngineHost) => void;
+type HostListener = (host: HostView) => void;
 export type ChatEvent =
   | { type: "runsChanged" }
   | { type: "session"; session: ChatSession }
   | { type: "sessionDeleted"; sessionId: string }
-  | { type: "sidebar"; cards: SidebarCard[]; totals: SidebarChatTotals }
+  | { type: "sidebar"; cards: SidebarCard[]; totals: SidebarTotals }
   | { type: "message"; sessionId: string; message: ChatMessage }
   | { type: "busy"; sessionId: string; busy: boolean }
   | { type: "background"; sessionId: string }
   | { type: "usage"; sessionId: string; usage: ContextUsage | null }
   | { type: "queued"; sessionId: string; items: QueuedMessage[] }
   | { type: "branch"; sessionId: string; activeLeafId: string | null }
-  | { type: "report"; sessionId: string; report: ChatReport | null }
   | { type: "swarmUpdated"; swarmId: string; sessionId: string; projectId: string; status: string }
   | { type: "reconnected" };
 
@@ -76,7 +70,7 @@ export interface OrxEventHandlers {
   onRun: (run: Run) => void;
   onRunLog?: (event: RunLogEvent) => void;
   onRunMonitor?: (event: RunMonitorEvent) => void;
-  onExperiment?: (experiment: Experiment) => void;
+  onExperiment?: (experiment: LocalExperiment) => void;
   onProject?: (project: Project) => void;
   onReconnect?: () => void;
   onArtifacts?: (projectId: string) => void;
@@ -85,7 +79,7 @@ export interface OrxEventHandlers {
 
 type EntityObservers = Pick<OrxEventHandlers, "onRun" | "onRunLog" | "onReconnect">;
 
-export function createEvents(client: WorkspaceClient) {
+export function createEvents(client: WorkspaceClient, machine: string) {
   const { url } = client;
 
   let pending: string | null = null;
@@ -133,6 +127,28 @@ export function createEvents(client: WorkspaceClient) {
   }
 
   const requestComputeView = () => requestSettingsView("compute");
+
+  let newChatPending: { projectId: string; newProject: boolean } | null = null;
+  const newChatListeners = new Set<() => void>();
+
+  function requestNewChat(projectId: string, newProject = false) {
+    newChatPending = { projectId, newProject };
+    newChatListeners.forEach((fn) => fn());
+  }
+
+  function takeNewChat(projectId: string): { newProject: boolean } | null {
+    if (newChatPending?.projectId !== projectId) return null;
+    const { newProject } = newChatPending;
+    newChatPending = null;
+    return { newProject };
+  }
+
+  function onNewChatRequest(fn: () => void): () => void {
+    newChatListeners.add(fn);
+    return () => {
+      newChatListeners.delete(fn);
+    };
+  }
 
   const hostListeners = new Set<HostListener>();
 
@@ -265,43 +281,24 @@ export function createEvents(client: WorkspaceClient) {
     connectionListeners.forEach((fn) => fn());
   }
 
-  // Chrome and Safari re-try a dropped stream after ~3s, so an outage is only
-  // distinguishable from a blip once a couple of those attempts have failed; the
-  // manual reopen below keeps to that same cadence.
   const OFFLINE_AFTER_MS = 8_000;
-  const REOPEN_AFTER_MS = 3_000;
 
   function useOrxEventStream(handlers: OrxEventHandlers) {
     const ref = useRef(handlers);
     ref.current = handlers;
     const hasOpened = useRef(false);
     useEffect(() => {
-      let source: EventSource | null = null;
-      let stopped = false;
       let offlineTimer: number | undefined;
-      let reopenTimer: number | undefined;
       let needsRepair = false;
 
-      const connect = () => {
-        source?.close();
-        const es = new EventSource(url("/api/events"));
-        source = es;
-        es.onerror = () => {
-          if (stopped) return;
+      const close = openEventFeed({
+        machine,
+        url,
+        onError() {
           needsRepair = true;
           offlineTimer ??= window.setTimeout(() => setConnected(false), OFFLINE_AFTER_MS);
-          // CLOSED is the browser giving up for good, which it does for any
-          // non-SSE response — including the 500 the dev proxy returns while the
-          // backend restarts. Nothing reopens the stream after that but us.
-          if (es.readyState === EventSource.CLOSED && reopenTimer === undefined) {
-            reopenTimer = window.setTimeout(() => {
-              reopenTimer = undefined;
-              connect();
-            }, REOPEN_AFTER_MS);
-          }
-        };
-        es.onopen = () => {
-          if (stopped) return;
+        },
+        onOpen() {
           window.clearTimeout(offlineTimer);
           offlineTimer = undefined;
           setConnected(true);
@@ -315,159 +312,78 @@ export function createEvents(client: WorkspaceClient) {
           }
           hasOpened.current = true;
           needsRepair = true;
-        };
-        const parse = <T>(e: MessageEvent): T | null => {
-          try {
-            return JSON.parse(e.data as string) as T;
-          } catch {
-            return null;
-          }
-        };
-        es.addEventListener("resync.required", () => {
-          ref.current.onReconnect?.();
-          emitChat({ type: "reconnected" });
-          emitProjectActivityEvent();
-        });
-        es.addEventListener("run.updated", (e) => {
-          const d = parse<{ run: Run }>(e);
-          if (d?.run) {
+        },
+        handlers: {
+          "resync.required": () => {
+            ref.current.onReconnect?.();
+            emitChat({ type: "reconnected" });
             emitProjectActivityEvent();
-            ref.current.onRun(d.run);
-          }
-        });
-        es.addEventListener("run.monitor", (e) => {
-          const d = parse<RunMonitorEvent>(e);
-          if (d?.runId) ref.current.onRunMonitor?.(d);
-        });
-        es.addEventListener("experiment.updated", (e) => {
-          const d = parse<{ experiment: Experiment }>(e);
-          if (d?.experiment) {
+          },
+          "run.updated": (d) => {
+            emitProjectActivityEvent();
+            ref.current.onRun(d.run as Run);
+          },
+          "run.monitor": (d) => {
+            const event = d as RunMonitorEvent;
+            if (event.runId) ref.current.onRunMonitor?.(event);
+          },
+          "experiment.updated": (d) => {
             emitProjectActivityEvent();
             ref.current.onExperiment?.(d.experiment);
-          }
-        });
-        es.addEventListener("project.updated", (e) => {
-          const d = parse<{ project: Project }>(e);
-          if (d?.project) {
+          },
+          "project.updated": (d) => {
             emitProjectActivityEvent();
-            ref.current.onProject?.(d.project);
-          }
-        });
-        es.addEventListener("files.updated", (e) => {
-          const d = parse<{ projectId: string }>(e);
-          if (d?.projectId) ref.current.onArtifacts?.(d.projectId);
-        });
-        es.addEventListener("run.log", (e) => {
-          const d = parse<RunLogEvent>(e);
-          if (d?.runId) {
-            emitRunLog(d);
-            emitEntity.onRunLog(d);
-          }
-        });
-        es.addEventListener("host.updated", (e) => {
-          const host = parse<EngineHost>(e);
-          if (host?.alias) hostListeners.forEach((fn) => fn(host));
-        });
-        es.addEventListener("chat.runs", () => emitChat({ type: "runsChanged" }));
-        es.addEventListener("chat.session", (e) => {
-          const d = parse<{ session: ChatSession }>(e);
-          if (d?.session) {
+            ref.current.onProject?.(d.project as Project);
+          },
+          "files.updated": (d) => ref.current.onArtifacts?.(d.projectId),
+          "run.log": (d) => {
+            const event: RunLogEvent = { ...d, generation: d.generation ?? undefined };
+            emitRunLog(event);
+            emitEntity.onRunLog(event);
+          },
+          "host.updated": (host) => {
+            if (host.alias) hostListeners.forEach((fn) => fn(host));
+          },
+          "chat.runs": () => emitChat({ type: "runsChanged" }),
+          "chat.session": (d) => {
             emitProjectActivityEvent();
-            emitChat({ type: "session", session: d.session });
-          }
-        });
-        es.addEventListener("chat.sidebar", (e) => {
-          const d = parse<{ cards: SidebarCard[]; totals?: SidebarChatTotals }>(e);
-          if (Array.isArray(d?.cards) && d.totals) emitChat({ type: "sidebar", cards: d.cards, totals: d.totals });
-        });
-        es.addEventListener("chat.session.deleted", (e) => {
-          const d = parse<{ sessionId: string }>(e);
-          if (d?.sessionId) {
+            emitChat({ type: "session", session: d.session as ChatSession });
+          },
+          "chat.sidebar": (d) => emitChat({ type: "sidebar", cards: d.cards as SidebarCard[], totals: d.totals }),
+          "chat.session.deleted": (d) => {
             emitProjectActivityEvent();
             emitChat({ type: "sessionDeleted", sessionId: d.sessionId });
-          }
-        });
-        es.addEventListener("chat.message", (e) => {
-          const d = parse<{ sessionId: string; message: ChatMessage }>(e);
-          if (d?.message) {
+          },
+          "chat.message": (d) => {
             emitProjectActivityEvent();
-            emitChat({ type: "message", sessionId: d.sessionId, message: d.message });
-          }
-        });
-        es.addEventListener("chat.busy", (e) => {
-          const d = parse<{ sessionId: string; busy: boolean }>(e);
-          if (d?.sessionId) {
+            emitChat({ type: "message", sessionId: d.sessionId, message: d.message as ChatMessage });
+          },
+          "chat.busy": (d) => {
             emitProjectActivityEvent();
             emitChat({ type: "busy", sessionId: d.sessionId, busy: d.busy });
-          }
-        });
-        es.addEventListener("chat.background", (e) => {
-          const d = parse<{ sessionId: string }>(e);
-          if (d?.sessionId) emitChat({ type: "background", sessionId: d.sessionId });
-        });
-        es.addEventListener("chat.usage", (e) => {
-          const d = parse<{ sessionId: string; usage?: ContextUsage | null }>(e);
-          if (d?.sessionId && d.usage !== undefined) emitChat({ type: "usage", sessionId: d.sessionId, usage: d.usage });
-        });
-        es.addEventListener("chat.queued", (e) => {
-          const d = parse<{ sessionId: string; items?: QueuedMessage[] }>(e);
-          if (d?.sessionId) emitChat({ type: "queued", sessionId: d.sessionId, items: d.items ?? [] });
-        });
-        es.addEventListener("chat.branch", (e) => {
-          const d = parse<{ sessionId: string; activeLeafId: string | null }>(e);
-          if (d?.sessionId)
-            emitChat({ type: "branch", sessionId: d.sessionId, activeLeafId: d.activeLeafId ?? null });
-        });
-        es.addEventListener("chat.report", (e) => {
-          const d = parse<{ sessionId: string; report?: ChatReport | null }>(e);
-          if (d?.sessionId && d.report !== undefined) emitChat({ type: "report", sessionId: d.sessionId, report: d.report });
-        });
-        es.addEventListener("swarm.updated", (e) => {
-          const d = parse<{ swarmId: string; sessionId: string; projectId: string; status: string }>(e);
-          if (d?.swarmId) {
+          },
+          "chat.background": (d) => emitChat({ type: "background", sessionId: d.sessionId }),
+          "chat.usage": (d) => emitChat({ type: "usage", sessionId: d.sessionId, usage: d.usage as ContextUsage | null }),
+          "chat.queued": (d) => emitChat({ type: "queued", sessionId: d.sessionId, items: d.items }),
+          "chat.branch": (d) => emitChat({ type: "branch", sessionId: d.sessionId, activeLeafId: d.activeLeafId ?? null }),
+          "swarm.updated": (d) => {
             emitProjectActivityEvent();
             emitChat({ type: "swarmUpdated", ...d });
-          }
-        });
-        es.addEventListener("harness.auth", (e) => {
-          const d = parse<HarnessAuthEvent>(e);
-          if (d?.harness && d.authState) emitHarnessAuth(d);
-        });
-        es.addEventListener("harness.catalog", () => emitHarnessCatalog());
-        es.addEventListener("usage.changed", () => ref.current.onUsageChanged?.());
-        es.addEventListener("datadir.move.progress", (e) => {
-          const d = parse<{ phase: string; copiedBytes: number; totalBytes: number }>(
-            e,
-          );
-          if (d) emitDataDirMove({ type: "progress", ...d });
-        });
-        es.addEventListener("datadir.move.done", (e) => {
-          const d = parse<{ path: string; oldPathLeft?: string }>(e);
-          if (d) emitDataDirMove({ type: "done", path: d.path, oldPathLeft: d.oldPathLeft });
-        });
-        es.addEventListener("datadir.move.error", (e) => {
-          const d = parse<{ error: string }>(e);
-          if (d) emitDataDirMove({ type: "error", error: d.error });
-        });
-        es.addEventListener("update.status", (e) => {
-          const d = parse<UpdateStatus>(e);
-          if (d) emitUpdateStatus(d);
-        });
-        es.addEventListener("overleaf.live", (e) => {
-          const d = parse<{ key: string; status?: OverleafLiveStatus }>(e);
-          if (d?.key && d.status) emitOverleaf({ type: "live", key: d.key, status: d.status });
-        });
-        es.addEventListener("overleaf.pulled", (e) => {
-          const d = parse<{ key: string; paths: string[] }>(e);
-          if (d?.key && Array.isArray(d.paths)) emitOverleaf({ type: "pulled", key: d.key, paths: d.paths });
-        });
-      };
-      connect();
+          },
+          "harness.auth": (d) => emitHarnessAuth({ harness: d.harness, authState: d.authState }),
+          "harness.catalog": () => emitHarnessCatalog(),
+          "usage.changed": () => ref.current.onUsageChanged?.(),
+          "datadir.move.progress": (d) => emitDataDirMove({ type: "progress", ...d }),
+          "datadir.move.done": (d) => emitDataDirMove({ type: "done", path: d.path, oldPathLeft: d.oldPathLeft ?? undefined }),
+          "datadir.move.error": (d) => emitDataDirMove({ type: "error", error: d.error }),
+          "update.status": emitUpdateStatus,
+          "overleaf.live": (d) => emitOverleaf({ type: "live", key: d.key, status: d.status }),
+          "overleaf.pulled": (d) => emitOverleaf({ type: "pulled", key: d.key, paths: d.paths }),
+        },
+      });
       return () => {
-        stopped = true;
         window.clearTimeout(offlineTimer);
-        window.clearTimeout(reopenTimer);
-        source?.close();
+        close();
       };
     }, []);
   }
@@ -500,6 +416,9 @@ export function createEvents(client: WorkspaceClient) {
     requestSettingsView,
     takeSettingsView,
     onSettingsViewRequest,
+    requestNewChat,
+    takeNewChat,
+    onNewChatRequest,
     onEngineHost,
     onRunLog,
     onChatEvent,

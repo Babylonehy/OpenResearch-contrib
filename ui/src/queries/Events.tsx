@@ -38,7 +38,7 @@ function upsert<T extends { id: string; updatedAt: number }>(rows: T[] | undefin
 }
 
 export function QueryEvents() {
-  const { workspaceScope, isCurrentScope, queryClient, deletedSessionIds, unread } = useWorkspace();
+  const { workspaceScope, isCurrentScope, queryClient, deletedSessionIds, unread, persistence, projects } = useWorkspace();
   const { invalidateFamilies, repairLiveQueries, removeSession } = useWorkspace().invalidation;
   const {
     useOrxEventStream,
@@ -57,7 +57,6 @@ export function QueryEvents() {
     listChatSessionsQuery,
     listChatShownRunsQuery,
     getRunMonitorQuery,
-    getChatReportQuery,
     refreshHarnesses,
     refreshHarness,
     getHarnessesQuery,
@@ -114,7 +113,7 @@ export function QueryEvents() {
       const looked = event.watch?.looks.filter((look) => look.said !== "error" && look.said !== "interrupted").at(-1)?.id;
       const shown = queryClient.getQueryData(listChatShownRunsQuery().queryKey)?.runs.find((item) => item.run.id === event.runId);
       if (looked !== undefined && shown && Number(looked) > Number(shown.watch?.lookId ?? 0)) {
-        void queryClient.invalidateQueries({ queryKey: listChatShownRunsQuery().queryKey, exact: true });
+        invalidateFamilies(["listChatShownRuns"], scope);
       }
       const { queryKey } = getRunMonitorQuery(event.runId);
       markLiveUpdate(queryClient, queryKey);
@@ -122,7 +121,7 @@ export function QueryEvents() {
       if (!cached) return;
       const next = applyMonitorEvent(cached, event);
       if (next) queryClient.setQueryData(queryKey, next);
-      else void queryClient.invalidateQueries({ queryKey, exact: true });
+      else invalidateFamilies(["getRunMonitor"], scope, (query) => query.queryKey[3] === event.runId);
     },
     onExperiment(experiment) {
       if (!isCurrentScope(scope)) return;
@@ -152,15 +151,18 @@ export function QueryEvents() {
         const media = state?.data?.media ?? {};
         if (state?.fetchStatus !== "fetching" && !Object.values(media).some((gallery) => gallery.error?.kind !== "unsupported")) continue;
         markLiveUpdate(queryClient, queryKey);
-        void queryClient.invalidateQueries({ queryKey, exact: true });
+        invalidateFamilies(["getRunMonitor"], scope, (query) => query.queryKey[3] === id);
       }
     },
     onUsageChanged() {
-      invalidateFamilies(["getUsage"], scope);
+      if (!isCurrentScope(scope)) return;
+      invalidateFamilies(["getUsage", "getSessionSwarm", "getSwarm"], scope);
     },
     onReconnect() {
       if (!isCurrentScope(scope)) return;
       void repairLiveQueries();
+      void persistence.globalWorkspaceWriter.resume();
+      projects.resumeSaves();
       emitEntity.onReconnect();
     },
   });
@@ -206,7 +208,7 @@ export function QueryEvents() {
       if (inputSummaryChanged(event, promptStates)) refreshSidebar();
       else if (event.type === "busy" && !streamsSidebarRows(queryClient, scope)) invalidateFamilies(["listSidebarChatSessions"], scope);
       if (event.type === "background") invalidateFamilies(chatLists(), scope);
-      if (event.type === "runsChanged") void queryClient.invalidateQueries({ queryKey: listChatShownRunsQuery().queryKey });
+      if (event.type === "runsChanged") invalidateFamilies(["listChatShownRuns"], scope);
       if (event.type === "branch" || event.type === "sessionDeleted" || event.type === "busy" && !event.busy) invalidateFamilies(["chatSearch"], scope);
       if (event.type === "session") markLiveUpdate(queryClient, listChatSessionsQuery(event.session.projectId).queryKey, event.session.id);
       else if (event.type === "busy" || event.type === "usage") markLiveUpdate(queryClient, [...scope, "listChatSessions"], event.sessionId);
@@ -215,11 +217,6 @@ export function QueryEvents() {
           ? { type: "upsertMessage", sessionId: event.sessionId, message: event.message }
           : event.type === "queued" ? { type: "setQueued", sessionId: event.sessionId, items: event.items }
             : { type: "activeLeaf", sessionId: event.sessionId, leafId: event.activeLeafId }, true);
-      }
-      if (event.type === "report") {
-        const { queryKey } = getChatReportQuery(event.sessionId);
-        markLiveUpdate(queryClient, queryKey);
-        queryClient.setQueryData(queryKey, (report) => report === undefined ? undefined : event.report);
       }
       if (event.type === "swarmUpdated") {
         refreshSwarm(true);
@@ -264,6 +261,6 @@ export function QueryEvents() {
       queryClient.setQueryData(getUpdateStatusQuery().queryKey, status);
     });
     return () => { clearTimeout(activityTimer); clearTimeout(sidebarTimer); clearTimeout(swarmTimer); offActivity(); offMove(); offChat(); offAuth(); offCatalog(); offUpdate(); };
-  }, [scope, getChatReportQuery, listChatSessionsQuery, refreshHarnesses, onProjectActivityEvent, getHarnessesQuery, refreshHarness, getUpdateStatusQuery, invalidateFamilies, deletedSessionIds, dispatchChat, unread, removeSession, isCurrentScope, queryClient, onHarnessAuth, onDataDirMove, onUpdateStatus, onHarnessCatalog, listChatShownRunsQuery, onChatEvent]);
+  }, [scope, listChatSessionsQuery, refreshHarnesses, onProjectActivityEvent, getHarnessesQuery, refreshHarness, getUpdateStatusQuery, invalidateFamilies, deletedSessionIds, dispatchChat, unread, removeSession, isCurrentScope, queryClient, onHarnessAuth, onDataDirMove, onUpdateStatus, onHarnessCatalog, listChatShownRunsQuery, onChatEvent]);
   return null;
 }

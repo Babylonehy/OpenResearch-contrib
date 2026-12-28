@@ -1,24 +1,29 @@
 import { WorkspaceDomContext } from "./WorkspaceDom";
 import { Activity, useCallback, useEffect, useRef, useState } from "react";
-import { QueryClientProvider, useQuery, type QueryClient } from "@tanstack/react-query";
-import { RouterProvider } from "@tanstack/react-router";
+import { QueryClientProvider, useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
+import { RouterProvider, useRouterState } from "@tanstack/react-router";
 import { createWorkspace, WorkspaceContext } from "./workspace";
 import { createQueryClient } from "./queries/client";
 import { createWorkspaceRouter } from "./router";
 import { MachineSelectionContext } from "./machineSelection";
-import { askBeforeClosing } from "./closeDialog";
+import { askBeforeClosing, restartOnceAgreed } from "./closeDialog";
 import { QueryDevtools } from "./components/QueryDevtools";
 import { ServerStopped, UpdateHandoff } from "./components/UpdateBanner";
-import { Button, Spinner } from "./components/ui";
-import { mutCreateRemoteSession, mutStartRemoteHost } from "./queries/settings";
+import { Shell } from "./components/Shell";
+import { showAlert, Spinner } from "./components/ui";
+import { withAppUpdate } from "./components/WorkspaceConnection";
+import { mutCreateRemoteSession, mutStartRemoteHost, mutUpdateRemote } from "./queries/settings";
 import { QueryEvents } from "./queries/Events";
-import { usable } from "./RemoteRuntime";
+import { sessionPollMs, takeResumedConnect, usable } from "./RemoteRuntime";
+import { showRemoteHostDialog } from "./components/RemoteHostDialog";
 import { defaultLocalName } from "./localMachine";
 import { Laptop, Monitor } from "lucide-react";
+import { autoDir } from "./i18n";
+import type { RemoteSessionInfo, RestartReq } from "./api.gen";
 import { getThemePreference } from "./theme";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
-import type { SettingsSection } from "./workspaceState";
+import { isRecord, parseDestination, type SettingsSection } from "./workspaceState";
 
 const HIDDEN_MACHINES_KEY = "orx:hidden-machines";
 
@@ -42,17 +47,19 @@ function createMachine(queryClient: QueryClient, id: string, initialLocation = "
     `${id}:${crypto.randomUUID()}`,
     id === "local" ? "" : `/_orx/workspaces/${encodeURIComponent(id)}`,
     queryClient,
+    id,
   );
+  const elementId = (name: string) => `${workspace.identity}-${name}`;
   return {
     id,
     workspace,
     router: createWorkspaceRouter(workspace, initialLocation),
+    dom: { portalContainer: document.createElement("div"), id: elementId },
+    paneDom: { portalContainer: document.createElement("div"), id: elementId },
   };
 }
 
 type Machine = ReturnType<typeof createMachine>;
-
-const isSharedFileOpen = (href: string) => href.startsWith("/open?");
 
 function browserLocation() {
   const target = new URL(location.href);
@@ -60,109 +67,71 @@ function browserLocation() {
   return target.pathname + target.search + target.hash;
 }
 
-function WorkspaceView({
+function historyMachine(state: unknown = window.history.state) {
+  if (isRecord(state) && typeof state.machine === "string") return state.machine;
+  return new URL(location.href).searchParams.get("machine") ?? "local";
+}
+
+function MachinePane({ machine, open }: { machine: Machine; open: boolean }) {
+  const { paneDom } = machine;
+  const attachPortals = useCallback((element: HTMLDivElement | null) => {
+    element?.append(paneDom.portalContainer);
+  }, [paneDom]);
+
+  return (
+    <WorkspaceContext value={machine.workspace}>
+      <WorkspaceDomContext value={paneDom}>
+        <div className="h-full" data-machine={machine.id} hidden={!open} inert={!open}>
+          <Activity mode={open ? "visible" : "hidden"}>
+            <RouterProvider router={machine.router} />
+            {import.meta.env.DEV && <QueryDevtools />}
+          </Activity>
+          <div ref={attachPortals} />
+        </div>
+      </WorkspaceDomContext>
+    </WorkspaceContext>
+  );
+}
+
+function MachineLayer({
   machine,
-  active,
   streaming,
+  connections,
   replace,
 }: {
   machine: Machine;
-  active: boolean;
   streaming: boolean;
+  connections: number | undefined;
   replace: () => void;
 }) {
-  const { workspace, router, id } = machine;
+  const { workspace, dom } = machine;
   const [streamed, setStreamed] = useState(streaming);
   if (streaming && !streamed) setStreamed(true);
   const { DialogManager } = workspace.dialogs;
-  const element = useRef<HTMLDivElement>(null);
-  const [dom] = useState(() => ({
-    portalContainer: document.createElement("div"),
-    id: (name: string) => `${workspace.identity}-${name}`,
-  }));
   const attachPortals = useCallback(
     (element: HTMLDivElement | null) => {
       element?.append(dom.portalContainer);
     },
     [dom],
   );
-  const visited = useRef(false);
 
   useEffect(
     () => workspace.subscribeReplacement(replace),
     [workspace, replace],
   );
+
   useEffect(() => {
-    if (!active) return;
-    const publish = (replace: boolean) => {
-      const target = new URL(router.history.location.href, location.href);
-      target.searchParams.delete("machine");
-      if (id !== "local") target.searchParams.set("machine", id);
-      if (target.href !== location.href)
-        window.history[replace ? "replaceState" : "pushState"](
-          { machine: id },
-          "",
-          target,
-        );
-    };
-    publish(false);
-    const unsubscribe = router.history.subscribe(({ action }) =>
-      publish(action.type !== "PUSH"),
-    );
-    const openPath = (event: Event) => {
-      if (event instanceof CustomEvent && typeof event.detail === "string" && !isSharedFileOpen(event.detail))
-        void router.navigate({ href: event.detail });
-    };
-    window.addEventListener("orx:open-path", openPath);
-    let observer: MutationObserver | undefined;
-    const focus = () => {
-      if (element.current?.contains(document.activeElement)) {
-        observer?.disconnect();
-        return;
-      }
-      const trigger = element.current?.querySelector<HTMLElement>(
-        "[data-machine-switcher]",
-      );
-      if (trigger) {
-        trigger.focus({ preventScroll: true });
-        observer?.disconnect();
-      }
-    };
-    const frame = requestAnimationFrame(() => {
-      if (visited.current || id !== "local") {
-        observer = new MutationObserver(focus);
-        if (element.current)
-          observer.observe(element.current, { childList: true, subtree: true });
-        focus();
-      }
-      visited.current = true;
-    });
-    return () => {
-      unsubscribe();
-      observer?.disconnect();
-      cancelAnimationFrame(frame);
-      window.removeEventListener("orx:open-path", openPath);
-    };
-  }, [active, router, id]);
+    if (!streaming) return;
+    void workspace.persistence.globalWorkspaceWriter.resume();
+    workspace.projects.resumeSaves();
+  }, [workspace, streaming, connections]);
 
   return (
     <WorkspaceContext value={workspace}>
       <WorkspaceDomContext value={dom}>
-        <div
-          ref={element}
-          className="h-full"
-          data-machine={id}
-          hidden={!active}
-          inert={!active}
-        >
-          <Activity mode={active ? "visible" : "hidden"}>
-            <RouterProvider router={router} />
-            <DialogManager />
-            {import.meta.env.DEV && <QueryDevtools />}
-          </Activity>
-          <div ref={attachPortals} />
-          {streamed && <QueryEvents />}
-        </div>
+        <DialogManager />
+        <div ref={attachPortals} />
+        {streamed && <QueryEvents />}
       </WorkspaceDomContext>
     </WorkspaceContext>
   );
@@ -179,11 +148,9 @@ function MachineWorkspaces({
   const [workspaces, setWorkspaces] = useState(
     () => new Map([["local", local]]),
   );
-  const [activeId, setActiveId] = useState("local");
-  const [requested] = useState(() =>
-    new URL(location.href).searchParams.get("machine"),
-  );
-  const [restoring, setRestoring] = useState(Boolean(requested));
+  const [requested] = useState(historyMachine);
+  const [openId, setOpenId] = useState("local");
+  const [restoring, setRestoring] = useState(requested !== "local");
   const restoringRef = useRef(restoring);
   restoringRef.current = restoring;
   const [placeholder] = useState(() => location.pathname === "/remote-launch");
@@ -196,24 +163,33 @@ function MachineWorkspaces({
     return () => window.removeEventListener("pagehide", flush);
   }, [workspaces]);
   const ownerRuntime = useQuery(owner.queries.getRuntimeQuery());
-  const canSwitch = ownerRuntime.data?.kind === "local";
-  const localReachable = canSwitch || (ownerRuntime.data?.kind === "ssh" && usable(ownerRuntime.data.session.status));
+  const oneMachine = ownerRuntime.data?.kind !== "local";
+  const localReachable = !oneMachine || (ownerRuntime.data?.kind === "ssh" && usable(ownerRuntime.data.session.status));
   const sessionsQuery = useQuery({
     ...owner.queries.listRemoteSessionsQuery(),
-    enabled: canSwitch,
-    refetchInterval: 2_000,
+    enabled: !oneMachine,
+    refetchInterval: ({ state: { status, data } }) => status === "error" ? 2_000 : sessionPollMs(...data ?? []),
     refetchIntervalInBackground: true,
   });
   const savedHostsQuery = useQuery({
     ...owner.queries.listRemoteHostsQuery(),
-    enabled: canSwitch,
+    enabled: !oneMachine,
   });
-  const sessions = sessionsQuery.data ?? [];
+  useEffect(() => {
+    const host = takeResumedConnect();
+    if (host) showRemoteHostDialog(owner.dialogs, { initialHost: host, onboarding: true });
+  }, [owner]);
+  const remotes = [...workspaces.values()].filter(({ id }) => id !== "local");
+  const appUpdates = useQueries({
+    queries: remotes.map(({ workspace }) => ({ ...workspace.queries.getUpdateStatusQuery(), enabled: false })),
+  });
+  const sessions = (sessionsQuery.data ?? []).map((session) =>
+    withAppUpdate(session, appUpdates[remotes.findIndex(({ id }) => id === session.id)]?.data));
   const savedHosts = savedHostsQuery.data ?? [];
   const hosts = savedHosts.map((saved) => saved.host);
   const machineNames = useQuery(owner.queries.getUiStateQuery()).data?.machineNames;
   const localHardware = useQuery(owner.queries.getLocalMachineQuery()).data;
-  const localName = canSwitch ? defaultLocalName(localHardware) : m.projects_local();
+  const localName = oneMachine ? m.projects_local() : defaultLocalName(localHardware);
   const machineName = (key: string) => machineNames?.[key] ?? (key === "local" ? localName : key);
   const [hiddenMachines, setHiddenMachines] = useState<ReadonlySet<string>>(readHiddenMachines);
   const [settingsMachine, setSettingsMachine] = useState<string | null>(null);
@@ -221,8 +197,10 @@ function MachineWorkspaces({
   workspacesRef.current = workspaces;
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
-  const activeIdRef = useRef(activeId);
-  activeIdRef.current = activeId;
+  const openMachine = workspaces.get(openId) ?? local;
+  const openMachineRef = useRef(openMachine);
+  openMachineRef.current = openMachine;
+  const openPathname = useRouterState({ router: openMachine.router, select: (state) => state.location.pathname });
 
   useEffect(() => {
     if (settingsMachine && savedHostsQuery.isSuccess && !hosts.includes(settingsMachine)) {
@@ -279,7 +257,7 @@ function MachineWorkspaces({
     });
     if (visible && key !== "local") {
       const existing = sessionsRef.current.find((entry) => entry.host === key);
-      if (!existing || (existing.status === "disconnected" && !existing.canStartNewHost)) {
+      if (!existing || (existing.status === "disconnected" && !existing.canStartNewHost && !existing.needsUser)) {
         await connectBackground(key);
       }
     }
@@ -296,48 +274,136 @@ function MachineWorkspaces({
 
   const openMachineSettings = useCallback((host: string | null, section: SettingsSection = "agents") => {
     setSettingsMachine(host);
-    const showing = workspacesRef.current.get(activeIdRef.current) ?? local;
-    showing.workspace.events.requestSettingsView(section);
+    local.workspace.events.requestSettingsView(section);
+    const paneProject = (machine: Machine) => parseDestination(machine.router.state.location.pathname)?.projectId;
+    const showSettings = (machine: Machine, projectId: string) => {
+      void machine.router.navigate({ href: `/projects/${encodeURIComponent(projectId)}/settings/${section}` });
+      setOpenId(machine.id);
+    };
+
+    const projectId = openMachineRef.current === local ? paneProject(local) : undefined;
+    if (projectId) {
+      showSettings(local, projectId);
+      return;
+    }
+
+    local.workspace.queryClient.fetchQuery({ ...local.workspace.queries.listProjectActivityQuery(), staleTime: 0 }).then((activity) => {
+      const latest = activity.reduce<(typeof activity)[number] | undefined>((current, item) =>
+        !current || item.lastActivityAt > current.lastActivityAt ? item : current, undefined);
+      if (latest) {
+        showSettings(local, latest.projectId);
+        return;
+      }
+
+      const session = sessionsRef.current.find((entry) => entry.host === host);
+      for (const machine of [openMachineRef.current, session && workspacesRef.current.get(session.id)]) {
+        const paneProjectId = machine && machine !== local ? paneProject(machine) : undefined;
+        if (machine && paneProjectId) {
+          showSettings(machine, paneProjectId);
+          return;
+        }
+      }
+    }).catch((error: unknown) => showAlert(error instanceof Error ? error.message : String(error), "error"));
   }, [local]);
 
-  async function open(id: string, href: string) {
+  async function open(id: string, href: string, replace = false) {
     const session = sessions.find((entry) => entry.id === id);
-    if (session?.status === "disconnected") {
+    if (session?.status === "disconnected" && !session.needsUser) {
       const reconnected = await connectBackground(session.host, href);
-      setActiveId(reconnected.id);
+      setOpenId(reconnected.id);
       return;
     }
     const machine = workspacesRef.current.get(id);
     if (!machine) throw new Error(m.remote_machine_disconnected());
-    void machine.router.navigate({ href });
-    setActiveId(id);
+    void machine.router.navigate({ href, replace });
+    setOpenId(id);
+  }
+
+  const updateStarted = useRef(new Set<string>());
+  const [updating, setUpdating] = useState<ReadonlySet<string>>(new Set());
+
+  const askBeforeStoppingUnlisted = (host: string, reason: string) => new Promise<RestartReq | null>((resolve) => {
+    owner.dialogs.showConfirmDialog({
+      title: m.close_pending_title(),
+      description: `${reason} ${m.remote_update_stops_unlisted({ host: autoDir(machineName(host)) })}`,
+      confirmLabel: m.update_banner_restart(),
+      onConfirm: () => resolve({ stopAgents: true, stopSessions: true }),
+      onCancel: () => resolve(null),
+    });
+  });
+
+  async function updateMachine({ id, host, status, error }: RemoteSessionInfo) {
+    const machine = oneMachine ? local : workspaces.get(id);
+    if (!machine || updateStarted.current.has(id)) return;
+
+    const { workspace } = machine;
+    const update = (stop: RestartReq) => mutUpdateRemote.runAsHeadlessPromise(workspace, stop, {});
+    const setRestarting = (restarting: boolean) => setUpdating((current) => {
+      const next = new Set(current);
+      if (restarting) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+    updateStarted.current.add(id);
+    try {
+      if (status === "connected") {
+        const target = { machine: workspace, open: (href: string) => void open(machine.id, href) };
+        const retired = () => workspacesRef.current.get(machine.id) !== machine;
+        await restartOnceAgreed(owner.dialogs, target, { restart: update, retired, setRestarting });
+        return;
+      }
+
+      let refusal = error;
+      if (!refusal) {
+        setRestarting(true);
+        try {
+          await update({});
+          return;
+        } catch (failure) {
+          const runtime = await workspace.queryClient.fetchQuery({ ...workspace.queries.getRuntimeQuery(), staleTime: 0 }).catch(() => null);
+          refusal = runtime?.kind === "ssh" && runtime.session.status === "needsUpdate" ? runtime.session.error : null;
+          if (!refusal) throw failure;
+          setRestarting(false);
+        }
+      }
+
+      const stop = await askBeforeStoppingUnlisted(host, refusal);
+      if (!stop) return;
+      setRestarting(true);
+      await update(stop);
+    } catch (failure) {
+      showAlert(failure instanceof Error ? failure.message : String(failure), "error");
+    } finally {
+      updateStarted.current.delete(id);
+      setRestarting(false);
+    }
   }
 
   useEffect(() => {
-    const openShared = (event: Event) => {
-      if (!(event instanceof CustomEvent) || typeof event.detail !== "string" || !isSharedFileOpen(event.detail)) return;
-      setActiveId("local");
+    const openPath = (event: Event) => {
+      if (!(event instanceof CustomEvent) || typeof event.detail !== "string") return;
       void local.router.navigate({ href: event.detail });
+      setOpenId("local");
     };
-    window.addEventListener("orx:open-path", openShared);
-    return () => window.removeEventListener("orx:open-path", openShared);
+    window.addEventListener("orx:open-path", openPath);
+    return () => window.removeEventListener("orx:open-path", openPath);
   }, [local]);
 
   useEffect(() => {
     const closeRequest = (event: Event) => {
       if (!(event instanceof CustomEvent)) return;
-      const showing = workspaces.get(activeId) ?? local;
-      askBeforeClosing(showing.workspace.dialogs, event.detail, {
+      askBeforeClosing(local.workspace.dialogs, event.detail, {
         machine: local.workspace,
         open: (href) => {
-          setActiveId("local");
           void local.router.navigate({ href });
+          setOpenId("local");
         },
       });
     };
     window.addEventListener("orx:close-request", closeRequest);
     return () => window.removeEventListener("orx:close-request", closeRequest);
-  }, [activeId, workspaces, local]);
+  }, [local]);
 
   useEffect(() => {
     setWorkspaces((current) =>
@@ -360,56 +426,58 @@ function MachineWorkspaces({
       }
       return kept.size === current.size && [...kept.keys()].every((id) => current.has(id)) ? current : kept;
     });
-    setActiveId((id) => (id === "local" || live.has(id) ? id : "local"));
+    setOpenId((id) => (id === "local" || live.has(id) ? id : "local"));
   }, [sessionsQuery.data, placeholder, owner.queryClient, requested]);
 
+  const mounted = useRef(workspaces);
   useEffect(() => {
-    if (!restoring || !sessionsQuery.data || !requested) return;
-    const match = sessionsQuery.data.find((entry) => entry.id === requested);
-    if (match) {
-      if (usable(match.status)) {
-        setActiveId(requested);
-      } else {
-        window.history.replaceState(null, "", "/");
-      }
-      setRestoring(false);
-    }
-  }, [requested, restoring, sessionsQuery.data]);
+    for (const [id, { workspace }] of mounted.current)
+      if (!workspaces.has(id)) workspace.replaceWorkspace();
+    mounted.current = workspaces;
+  }, [workspaces]);
+
+  useEffect(() => {
+    if (!restoring) return;
+    const failed = ownerRuntime.isError || sessionsQuery.isError || (ownerRuntime.isSuccess && oneMachine);
+    if (!failed && !sessionsQuery.data) return;
+    if (sessionsQuery.data?.some((entry) => entry.id === requested)) {
+      window.history.replaceState({ machine: requested }, "", browserLocation());
+      setOpenId(requested);
+    } else window.history.replaceState({ machine: "local" }, "", "/");
+    setRestoring(false);
+  }, [requested, restoring, sessionsQuery.data, sessionsQuery.isError, ownerRuntime.isError, ownerRuntime.isSuccess, oneMachine]);
+
+  useEffect(() => {
+    if (restoring) return;
+    const { router } = openMachine;
+    const publish = (replace: boolean) => {
+      const target = new URL(router.history.location.href, location.href);
+      if (target.href === location.href && historyMachine() === openId) return;
+      window.history[replace ? "replaceState" : "pushState"]({ machine: openId }, "", target);
+    };
+    publish(false);
+    return router.history.subscribe(({ action }) => publish(action.type !== "PUSH"));
+  }, [restoring, openMachine, openId]);
 
   useEffect(() => {
     const pop = () => {
-      const id = new URL(location.href).searchParams.get("machine") ?? "local";
-      const machine = workspacesRef.current.get(id);
-      if (!machine) return;
+      const machine = workspacesRef.current.get(historyMachine());
+      if (!machine) {
+        void local.router.navigate({ href: "/", replace: true });
+        setOpenId("local");
+        return;
+      }
       void machine.router.navigate({ href: browserLocation(), replace: true });
-      setActiveId(id);
+      setOpenId(machine.id);
     };
     window.addEventListener("popstate", pop);
     return () => window.removeEventListener("popstate", pop);
-  }, []);
+  }, [local]);
 
   if (restoring)
     return (
       <main className="app flex h-full flex-col items-center justify-center gap-3 bg-background text-text">
-        {ownerRuntime.isPending || (canSwitch && sessionsQuery.isPending) ? (
-          <Spinner />
-        ) : (
-          <>
-            <p role="alert">
-              {sessionsQuery.error?.message ??
-                ownerRuntime.error?.message ??
-                m.remote_machine_disconnected()}
-            </p>
-            <Button
-              onClick={() => {
-                window.history.replaceState(null, "", "/");
-                setRestoring(false);
-              }}
-            >
-              {machineName("local")}
-            </Button>
-          </>
-        )}
+        <Spinner />
       </main>
     );
 
@@ -417,17 +485,18 @@ function MachineWorkspaces({
     <MachineSelectionContext
       value={{
         owner,
-        activeId,
+        openRoute: { machine: openId, pathname: openPathname },
         sessions,
         savedHosts,
         hosts,
         machineName,
         LocalIcon: localHardware?.laptop ? Laptop : Monitor,
         hostsError: savedHostsQuery.error?.message ?? null,
-        canSwitch,
+        oneMachine,
         machines: [...workspaces].map(([id, machine]) => ({
           id,
           workspace: machine.workspace,
+          router: machine.router,
           session: sessions.find((session) => session.id === id) ?? null,
         })),
         hiddenMachines,
@@ -437,29 +506,42 @@ function MachineWorkspaces({
         settingsMachine,
         setSettingsMachine,
         openMachineSettings,
-        selectLocal: () => setActiveId("local"),
         connectBackground,
         open,
+        updating,
+        updateMachine,
       }}
     >
-      {canSwitch && <UpdateHandoff workspace={owner} />}
-      {canSwitch && "__ORX_DESKTOP__" in window && <ServerStopped workspace={owner} />}
-      {[...workspaces].map(([id, machine]) => (
-        <WorkspaceView
-          key={machine.workspace.identity}
-          machine={machine}
-          active={id === activeId}
-          streaming={!placeholder && (id === "local" ? localReachable : usable(sessions.find((session) => session.id === id)?.status ?? "disconnected"))}
-          replace={
-            id === "local"
-              ? replaceLocal
-              : () =>
-                  setWorkspaces((current) =>
-                    new Map(current).set(id, createMachine(owner.queryClient, id)),
-                  )
-          }
-        />
-      ))}
+      {!oneMachine && <UpdateHandoff workspace={owner} />}
+      {!oneMachine && "__ORX_DESKTOP__" in window && <ServerStopped workspace={owner} />}
+      <WorkspaceContext value={owner}>
+        <WorkspaceDomContext value={local.dom}>
+          <Shell runtime={placeholder ? null : ownerRuntime.data ?? null}>
+            {[...workspaces].map(([id, machine]) => (
+              <MachinePane key={machine.workspace.identity} machine={machine} open={id === openId} />
+            ))}
+          </Shell>
+        </WorkspaceDomContext>
+      </WorkspaceContext>
+      {[...workspaces].map(([id, machine]) => {
+        const session = sessions.find((session) => session.id === id);
+        return (
+          <MachineLayer
+            key={machine.workspace.identity}
+            machine={machine}
+            streaming={!placeholder && (id === "local" ? localReachable : usable(session?.status ?? "disconnected"))}
+            connections={session?.connections}
+            replace={
+              id === "local"
+                ? replaceLocal
+                : () =>
+                    setWorkspaces((current) =>
+                      new Map(current).set(id, createMachine(owner.queryClient, id)),
+                    )
+            }
+          />
+        );
+      })}
     </MachineSelectionContext>
   );
 }
@@ -469,9 +551,7 @@ export function Machines() {
     createMachine(
       createQueryClient(),
       "local",
-      new URL(location.href).searchParams.has("machine")
-        ? "/"
-        : browserLocation(),
+      historyMachine() === "local" ? browserLocation() : "/",
     ),
   );
   return (

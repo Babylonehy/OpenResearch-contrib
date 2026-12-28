@@ -1,4 +1,5 @@
-import { expect, test } from '../src/test.ts'
+import type { Page, Request, Response, Route } from '@playwright/test'
+import { composer, expect, test } from '../src/test.ts'
 
 interface SwarmDetailResponse {
   swarm: { id: string; sessionId: string; companionSessionId: string | null }
@@ -15,6 +16,31 @@ interface SwarmDetailResponse {
     answerText: string | null
     answerDeliveredAt?: number | null
   }[]
+}
+
+async function holdRequests(page: Page, url: string) {
+  const held: (() => void)[] = []
+  let holding = true
+  let heldOne!: () => void
+  const first = new Promise<void>((resolve) => { heldOne = resolve })
+  await page.route(url, async (route) => {
+    if (holding) {
+      await new Promise<void>((release) => {
+        held.push(release)
+        heldOne()
+      })
+    }
+    await route.continue()
+  })
+  return {
+    first,
+    releaseFirst: () => held[0](),
+    passThrough: () => { holding = false },
+    async stop() {
+      await page.unrouteAll({ behavior: 'ignoreErrors' })
+      for (const release of held) release()
+    },
+  }
 }
 
 test('swarm members ask non-blocking questions with short IDs, self-dismiss, dedupe, and surface in the integrated composer', async ({ page, project, orx, agent }) => {
@@ -159,7 +185,30 @@ test('swarm members ask non-blocking questions with short IDs, self-dismiss, ded
 
   await page.getByRole('textbox', { name: /^Ask a follow-up/ }).fill('Keep this chat draft intact')
 
-  await api(`/api/swarms/${detail.swarm.id}/checkin`, { action: 'now' })
+  const swarmRead = `**/api/chat/sessions/${detail.swarm.sessionId}/swarm`
+
+  await test.step('a slow swarm read still lands while the swarm keeps changing', async () => {
+    const reads = await holdRequests(page, swarmRead)
+    let listReads = 0
+    const countListReads = (request: Request) => {
+      if (request.url().endsWith(`/api/projects/${project.id}/swarms`)) listReads += 1
+    }
+    page.on('request', countListReads)
+
+    await api(`/api/swarms/${detail.swarm.id}/checkin`, { action: 'now' })
+    await expect(page.getByText('Escalated @blip and queued the decode choice for you.')).toBeVisible({ timeout: 30_000 })
+    await reads.first
+
+    const before = listReads
+    await api(`/api/swarms/${detail.swarm.id}/posts`, { body: 'Still sweeping fan-noise WER.' })
+    await expect.poll(() => listReads).toBeGreaterThan(before)
+
+    reads.releaseFirst()
+    await expect(page.getByRole('button', { name: '2 questions waiting' })).toBeVisible()
+
+    page.off('request', countListReads)
+    await reads.stop()
+  })
 
   await test.step('escalated and Director questions surface in the integrated composer with Ask Director and Submit to swarm', async () => {
     const chip = page.getByRole('button', { name: '2 questions waiting' })
@@ -175,7 +224,7 @@ test('swarm members ask non-blocking questions with short IDs, self-dismiss, ded
     await expect(firstQuestion).toContainText('Local CPU impact is your call; cluster is saturated.')
     await expect(firstQuestion).toContainText('Running cluster baseline lane meanwhile')
 
-    await expect(page.getByRole('button', { name: 'Back' })).toBeHidden()
+    await expect(page.getByRole('button', { name: 'Back', exact: true })).toBeHidden()
     const submitToSwarm = page.getByRole('button', { name: 'Submit to swarm', exact: true })
     const askDirector = page.getByRole('button', { name: 'Ask Director', exact: true })
     await expect(submitToSwarm).toBeDisabled()
@@ -199,7 +248,24 @@ test('swarm members ask non-blocking questions with short IDs, self-dismiss, ded
     await expect(chip).toHaveAttribute('aria-pressed', 'true')
     await expect(firstQuestion).toBeVisible()
 
-    await firstQuestion.getByRole('button', { name: 'Run now (~15 min low priority)' }).click()
+    await test.step('a card answered elsewhere clears when its answer is refused', async () => {
+      const reads = await holdRequests(page, swarmRead)
+      const noteRefusal = (response: Response) => {
+        if (response.url().endsWith(`/api/swarms/${detail.swarm.id}/questions/q1/answer`) && response.status() === 409) reads.passThrough()
+      }
+      page.on('response', noteRefusal)
+
+      await api(`/api/swarms/${detail.swarm.id}/questions/q1/answer`, { answers: ['Run now (~15 min low priority)'] })
+      await reads.first
+      await expect(firstQuestion).toBeVisible()
+
+      await firstQuestion.getByRole('button', { name: 'Run now (~15 min low priority)' }).click()
+      await expect(page.getByText('This question was already answered.')).toBeVisible()
+      await expect(firstQuestion).toBeHidden()
+
+      page.off('response', noteRefusal)
+      await reads.stop()
+    })
 
     const oneChip = page.getByRole('button', { name: '1 question waiting' })
     await expect(oneChip).toBeVisible({ timeout: 15_000 })
@@ -255,7 +321,7 @@ test('a dismissed question wakes its asker, and pausing check-ins sends member q
   ])
   agent.script('Director dismissed your question', [
     { run: 'orx swarm post "Saw the dismissal, using the dev split."' },
-    { run: 'orx swarm ask --title "Which seed?" "Should the sweep fix the seed to 0?"' },
+    { run: 'orx swarm ask --title "Which seed?" --option "Fix it" --option "Sweep it" "Should the sweep fix the seed to 0?"' },
     { hold: 'blip-second' },
     { run: 'orx swarm ask --title "Is the full sweep approved?" "May I launch the full sweep on the cluster?"' },
     { say: 'Queued the second question.' },
@@ -326,6 +392,45 @@ test('a dismissed question wakes its asker, and pausing check-ins sends member q
 
     await page.goto(`${orx.url}/projects/${project.id}/tasks/${detail.swarm.sessionId}`)
     await expect(page.getByRole('button', { name: '2 questions waiting' })).toBeVisible({ timeout: 30_000 })
+  })
+
+  const seed = page.getByRole('group', { name: /Should the sweep fix the seed/ })
+
+  await test.step('a picked option is still there when a reload cuts its answer off', async () => {
+    const answered = Promise.withResolvers<Route>()
+    await page.route('**/api/swarms/*/questions/*/answer', (route) => answered.resolve(route), { times: 1 })
+    await seed.getByRole('button', { name: 'Fix it' }).click()
+    await answered.promise
+    await page.reload()
+    await expect(seed.getByRole('button', { name: 'Fix it' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  const note = page.getByRole('textbox', { name: 'Write an answer, or discuss it with the Director.' })
+  const refuse = (route: Route) => route.continue({ url: route.request().url().replace(/sessions\/[^/]+/, 'sessions/missing') })
+
+  await test.step('a refused message to the Director goes back into the chat, and answering its question leaves it there', async () => {
+    agent.script('Operator answered your question', [{ say: 'Fixing the seed.' }])
+    await page.route('**/api/chat/sessions/*/message', refuse, { times: 1 })
+    await note.fill('Should every run share it?')
+    await page.getByRole('button', { name: 'Ask Director', exact: true }).click()
+    await page.getByRole('button', { name: /^Put back / }).click()
+    await expect(seed).toBeHidden()
+    const { questions } = await api<SwarmDetailResponse>(`/api/swarms/${detail.swarm.id}`)
+    const { id } = questions.find((q) => q.title === 'Which seed?')!
+    const returned = `Re ${id}: Should every run share it?`
+    await expect(composer(page)).toHaveText(returned)
+    await expect(composer(page)).toBeFocused()
+
+    await page.getByRole('button', { name: '2 questions waiting' }).click()
+    await expect(note).toHaveText('Write an answer, or discuss it with the Director.')
+    await seed.getByRole('button', { name: 'Fix it' }).click()
+    await expect(seed).toBeHidden()
+    await page.reload()
+    await page.getByRole('button', { name: '1 question waiting' }).click()
+    await expect(composer(page)).toHaveText(returned)
+    await expect
+      .poll(async () => (await api<SwarmDetailResponse>(`/api/swarms/${detail.swarm.id}`)).questions.find((q) => q.id === id)?.answerDeliveredAt)
+      .toEqual(expect.any(Number))
   })
 })
 

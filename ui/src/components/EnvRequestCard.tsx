@@ -3,13 +3,13 @@ import { DirectionProvider } from "@base-ui/react/direction-provider";
 import { Menu } from "@base-ui/react/menu";
 import { useQuery } from "@tanstack/react-query";
 import { Check, KeyRound, ShieldCheck } from "lucide-react";
-import type { ChatPart, EnvAnswer, EnvRequestVar, EnvScope, PromptAnswer } from "../api";
+import type { ChatPart } from "../api";
+import type { EnvScope, EnvAnswer, EnvRequestVar, RespondReq } from "../api.gen";
 import { WorkspaceDomContext } from "../WorkspaceDom";
 import { ltr } from "../i18n";
 import { m } from "../paraglide/messages.js";
 import { useWorkspace } from "../workspace";
 import { EscapeScope } from "./EscapeScope";
-import { FileScopeContext } from "./FileReference";
 import { Badge, Button, Input, MenuItem } from "./ui";
 
 const SCOPES = ["project", "global"] as const;
@@ -18,33 +18,16 @@ const SCOPE_LABELS = {
   global: { inline: m.chat_env_all_projects, menu: m.chat_env_save_for_all_projects },
 };
 
-export function EnvRequestCard({
+export function EnvRequestDock({
   part,
-  done,
-  respond,
+  projectId,
+  onRespond,
 }: {
   part: ChatPart;
-  done: boolean;
-  respond: (answer: Omit<PromptAnswer, "promptId">) => Promise<unknown>;
+  projectId?: string;
+  onRespond: (answer: RespondReq) => Promise<boolean>;
 }) {
-  const prompt = part.prompt!;
-  const variables = prompt.variables ?? [];
-  if (prompt.resolved) return <EnvRequestRecord variables={variables} approved={prompt.approved} />;
-  return <EnvRequestForm variables={variables} reason={prompt.question} done={done} respond={respond} />;
-}
-
-function EnvRequestForm({
-  variables,
-  reason,
-  done,
-  respond,
-}: {
-  variables: EnvRequestVar[];
-  reason?: string;
-  done: boolean;
-  respond: (answer: Omit<PromptAnswer, "promptId">) => Promise<unknown>;
-}) {
-  const projectId = useContext(FileScopeContext)?.projectId;
+  const { question: reason, variables = [] } = part.prompt!;
   const { portalContainer } = useContext(WorkspaceDomContext);
   const saved = useQuery(useWorkspace().queries.getEnvVarsQuery(projectId)).data;
   const headingId = useId();
@@ -53,6 +36,7 @@ function EnvRequestForm({
   const [validation, setValidation] = useState<{ values: typeof values; variables: EnvRequestVar[]; mismatches: string[] }>();
   const [selectedScope, setScope] = useState<EnvScope>("project");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [done, setDone] = useState(false);
 
   useEffect(() => {
     if (done) return;
@@ -94,22 +78,26 @@ function EnvRequestForm({
     return value ? [{ name, value, scope, mismatched: mismatches.includes(name) }] : [];
   });
 
-  const save = () => { if (answers.length) void respond({ approve: true, env: answers }); };
+  const respond = async (answer: Omit<RespondReq, "promptId">) => {
+    setDone(true);
+    if (!await onRespond({ promptId: part.id, ...answer })) setDone(false);
+  };
+  const save = () => { if (answers.length && !done) void respond({ approve: true, env: answers }); };
 
   return (
     <form
-      className={`prompt-card env my-3 w-full max-w-2xl overflow-hidden rounded-lg border border-border bg-background [&.readonly]:opacity-60 ${done ? "readonly" : ""}`}
+      className={`mb-2.5 flex max-h-[50vh] flex-col overflow-hidden rounded-xl border border-border bg-background shadow-control-subtle ${done ? "opacity-60" : ""}`}
       aria-labelledby={headingId}
       onSubmit={(event) => { event.preventDefault(); save(); }}
     >
-      <div className="flex items-center gap-2.5 px-3.5 pt-3">
+      <div className="flex shrink-0 items-center gap-2.5 px-3.5 pt-3">
         <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-surface text-subtext">
           <KeyRound size={16} strokeWidth={1.5} aria-hidden="true" />
         </span>
         <span id={headingId} className="text-base font-semibold text-text">{m.chat_env_title()}</span>
       </div>
-      {reason && <div dir="auto" className="px-3.5 pt-2 text-base leading-normal text-text wrap-anywhere">{reason}</div>}
-      <div className="flex flex-col gap-4 px-3.5 py-3">
+      <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-3.5 pt-2 pb-3">
+        {reason && <div dir="auto" className="text-base leading-normal text-text wrap-anywhere">{reason}</div>}
         {variables.map((variable, index) => {
           const descriptionId = `${headingId}-${index}-description`;
           const warningId = `${headingId}-${index}-warning`;
@@ -130,7 +118,7 @@ function EnvRequestForm({
                   const { value } = event.currentTarget;
                   setValues((all) => new Map(all).set(variable.name, value));
                 }}
-                placeholder={variable.example}
+                placeholder={variable.example ?? undefined}
                 aria-label={m.a11y_value_for({ name: ltr(variable.name) })}
                 aria-invalid={mismatched || undefined}
                 aria-describedby={[variable.description && descriptionId, mismatched && warningId].filter(Boolean).join(" ") || undefined}
@@ -150,7 +138,7 @@ function EnvRequestForm({
           );
         })}
       </div>
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border-variant px-3.5 py-2.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border-variant px-3.5 py-2.5">
         <div className="me-auto flex min-w-0 items-start gap-2 text-sm leading-6 text-subtext">
           <ShieldCheck size={14} className="h-6 shrink-0" aria-hidden="true" />
           <p className="m-0 min-w-0">
@@ -210,7 +198,7 @@ function EnvRequestForm({
   );
 }
 
-function EnvRequestRecord({ variables, approved }: { variables: EnvRequestVar[]; approved?: boolean }) {
+export function EnvRequestRecord({ variables = [], approved }: { variables?: EnvRequestVar[]; approved?: boolean }) {
   const line = (variable: EnvRequestVar) => {
     const name = ltr(variable.name);
     if (variable.savedTo === "global") return m.chat_env_saved_global({ name });

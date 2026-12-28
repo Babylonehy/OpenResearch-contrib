@@ -2,6 +2,8 @@ import type { ChatSession } from "./api";
 
 export type DelegateStatus = "running" | "asking" | "approval" | "finished" | "failed" | "stopped";
 
+export type DelegateRow = { session: ChatSession; status: DelegateStatus };
+
 export function delegateStatus(session: ChatSession, sessions: ChatSession[]): DelegateStatus {
   if (session.delegate?.asking === "question" || session.delegate?.asking === "env") return "asking";
   if (session.delegate?.asking) return "approval";
@@ -26,27 +28,16 @@ export function delegatesOf(sessions: ChatSession[], parentId: string): ChatSess
     .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
 
-export function delegateAncestors(sessions: ChatSession[], session: ChatSession | undefined): ChatSession[] {
-  const ancestors: ChatSession[] = [];
-  for (let parentId = session?.delegate?.parentId; parentId;) {
-    const parent = sessions.find((row) => row.id === parentId);
-    if (!parent) break;
-    ancestors.unshift(parent);
-    parentId = parent.delegate?.parentId;
-  }
-  return ancestors;
+export function parentChat(sessions: ChatSession[], session: ChatSession | undefined): ChatSession | undefined {
+  if (!session || session.swarmId) return undefined;
+  const parentId = session.delegate?.parentId ?? session.sideParentSessionId;
+  return parentId ? sessions.find((row) => row.id === parentId) : undefined;
 }
 
-export function delegateLineage(sessions: ChatSession[], rootId: string): { session: ChatSession; level: number }[] {
-  const rows: { session: ChatSession; level: number }[] = [];
-  const visit = (parentId: string, level: number) => {
-    for (const session of delegatesOf(sessions, parentId)) {
-      rows.push({ session, level });
-      visit(session.id, level + 1);
-    }
-  };
-  visit(rootId, 1);
-  return rows;
+export function mainChatId(sessions: ChatSession[], sessionId: string): string | undefined {
+  const session = sessions.find((row) => row.id === sessionId);
+  const parent = parentChat(sessions, session);
+  return parent ? mainChatId(sessions, parent.id) : session?.id;
 }
 
 export function delegateModelLabel(session: ChatSession, modelName: (session: ChatSession) => string | null): string {

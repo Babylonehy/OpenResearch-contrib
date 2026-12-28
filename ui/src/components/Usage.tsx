@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { useMutate } from "@clo/react-mutation";
 import { useQuery } from "@tanstack/react-query";
 import { Info, RotateCw } from "lucide-react";
-import type { Harness, PlanResets, PlanUsage, PlanWindow, ResetCredit } from "../api";
+import type { Harness, PlanUsage } from "../api";
+import type { PlanResets, PlanWindow, ResetCredit } from "../api.gen";
 import { fmtClock } from "../i18n";
 import { harnessDisplayName } from "../modelSelection";
 import { m } from "../paraglide/messages.js";
@@ -79,6 +80,10 @@ export function planName(plan: PlanUsage, agent: Harness | undefined): string {
   return plan.plan ?? (agent ? harnessDisplayName(agent) : harnessLabel(plan.harness));
 }
 
+function planAccount(plan: PlanUsage, agent: Harness | undefined) {
+  return plan.account ?? (plan.plan ? agent?.profile?.name : undefined);
+}
+
 export function PlanMark({ plan, agent, size }: { plan: PlanUsage; agent: Harness | undefined; size: "ring" | "xs" }) {
   const mark = agent ? harnessMark(agent) : { icon: BRAND_ICON, brand: (px: number) => <HarnessLogo harness={plan.harness} size={px} /> };
   return <AgentIconTile icon={mark.icon} brand={mark.brand} size={size} />;
@@ -88,7 +93,8 @@ export function planSummary(plan: PlanUsage, agent: Harness | undefined): string
   const low = lowestWindow(plan);
   const name = planName(plan, agent);
   const parts: string[] = [low ? m.usage_plan_left({ plan: name, percent: fmtPercent(low.remainingPercent), window: windowLabel(low) }) : m.usage_plan_unread({ plan: name })];
-  if (plan.account) parts.push(plan.account);
+  const account = planAccount(plan, agent);
+  if (account) parts.push(account);
   return parts.join(" · ");
 }
 
@@ -112,7 +118,7 @@ export function useUpdateAgent(remote: boolean) {
 
 const ROW_ACTION = "-ms-1.5 h-6 px-1.5 text-xs font-normal text-text underline underline-offset-2";
 
-export const PLAN_GRID = "grid grid-cols-[max-content_minmax(2.5rem,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5";
+export const PLAN_GRID = "grid grid-cols-[auto_minmax(2.5rem,1fr)_auto_auto] items-center gap-x-2.5 gap-y-1.5";
 
 export function PlanRows({ plan, agent, first, onUpdate }: {
   plan: PlanUsage;
@@ -124,14 +130,19 @@ export function PlanRows({ plan, agent, first, onUpdate }: {
   const retry = useMutate(mutRefreshUsage);
   const failed = plan.error?.kind === "failed";
   const agentName = harnessLabel(plan.harness);
+  const account = planAccount(plan, agent);
+  const grouped = plan.windows.every((window) => window.model !== null);
 
   return <>
     <div className={cn("col-span-4 flex min-w-0 items-center gap-1.5", !first && "mt-1.5")}>
       <PlanMark plan={plan} agent={agent} size="xs" />
       <span className="shrink-0 font-medium text-text">{planName(plan, agent)}</span>
-      {plan.account && <span dir="auto" className="truncate text-subtext">{plan.account}</span>}
+      {account && <span dir="auto" className="truncate text-subtext">{account}</span>}
     </div>
-    {plan.windows.map((window, index) => <WindowRow key={index} window={window} dimmed={failed} />)}
+    {plan.windows.map((window, index) => <Fragment key={index}>
+      {grouped && window.model !== plan.windows[index - 1]?.model && <span dir="auto" className={cn("col-span-4 text-xs font-medium text-subtext", failed && "opacity-55")}>{window.model}</span>}
+      <WindowRow window={grouped ? { ...window, model: null } : window} dimmed={failed} />
+    </Fragment>)}
     {plan.credits && (plan.credits.unlimited || plan.credits.balance !== null) && <DetailRow label={m.usage_credits()} dimmed={failed}>
       {plan.credits.unlimited ? m.usage_credits_unlimited() : plan.credits.balance}
     </DetailRow>}
@@ -209,7 +220,7 @@ function WindowRow({ window, dimmed }: { window: PlanWindow; dimmed: boolean }) 
   const resets = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
   const dim = dimmed && "opacity-55";
   return <>
-    <span className={cn("whitespace-nowrap text-subtext", dim)}>{windowLabel(window)}</span>
+    <span className={cn("text-subtext", dim)}>{windowLabel(window)}</span>
     <span aria-hidden="true" className={cn("relative h-[5px] overflow-hidden rounded-full bg-border", dim)}>
       <span className={cn("absolute inset-y-0 start-0 rounded-full", tone.fill)} style={{ width: `${Math.max(0, Math.min(100, window.remainingPercent))}%` }} />
     </span>

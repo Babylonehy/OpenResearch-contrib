@@ -2,8 +2,11 @@ import type { WorkspaceQueries } from "./workspace";
 import type { Api } from "./api";
 import type { WorkspaceClient } from "./queries/client";
 
+import { toast } from "sonner";
+
 import { showAlert } from "./components/ui";
 import { m } from "./paraglide/messages.js";
+import { initialPanelWidth } from "./panelLayout";
 import { createWorkspaceWriter, type GlobalWorkspace } from "./workspaceState";
 
 export function createGlobalPersistence(
@@ -16,10 +19,14 @@ export function createGlobalPersistence(
   const { saveGlobalWorkspace } = api;
   const { getUiStateQuery } = queries;
 
+  const alertId = `workspace-save:${client.identity}`;
+  client.subscribeReplacement(() => toast.dismiss(alertId));
+
   let rememberedGlobalWorkspace: GlobalWorkspace | null = null;
   const getRememberedGlobalWorkspace = () => rememberedGlobalWorkspace;
 
   const writer = createWorkspaceWriter<GlobalWorkspace>(
+    client,
     async (value, unloading) => {
       if (!isCurrentScope(scope)) return;
       const saved = await saveGlobalWorkspace(value, unloading);
@@ -29,7 +36,7 @@ export function createGlobalPersistence(
     (error) => {
       if (!isCurrentScope(scope)) return;
       showAlert(error instanceof Error ? error.message : String(error), "error", {
-        id: "workspace-save",
+        id: alertId,
         action: { label: m.app_retry(), onClick: () => void globalWorkspaceWriter.retry() },
       });
     },
@@ -37,9 +44,12 @@ export function createGlobalPersistence(
 
   const globalWorkspaceWriter = {
     flush: (unloading = false) => writer.flush(unloading),
+    resume: () => writer.resume(),
     retry: () => writer.retry(),
-    queue(value: GlobalWorkspace, delay = 0) {
-      const old = rememberedGlobalWorkspace;
+    save(change: Partial<GlobalWorkspace>, delay = 0) {
+      const old = rememberedGlobalWorkspace ?? queryClient.getQueryData(getUiStateQuery().queryKey)?.workspace ?? null;
+      const merged = { lastLocation: null, railOpen: true, panelWidth: initialPanelWidth(), experimentsView: "table" as const, ...old, ...change };
+      const value: GlobalWorkspace = { ...merged, railWidth: merged.railWidth ?? undefined };
       if (old && old.lastLocation === value.lastLocation && old.railOpen === value.railOpen && old.panelWidth === value.panelWidth && old.railWidth === value.railWidth && old.experimentsView === value.experimentsView) return;
       rememberedGlobalWorkspace = value;
       writer.queue(value, delay);

@@ -36,20 +36,20 @@ import {
   type Harness,
   type HarnessId,
   type LocalModelConnection,
-  type ModelNudge,
   type ModelVariant,
   type OpenCodeProvider,
   type OptionChoice,
   type AgentSelection,
   type UiState,
 } from "../api";
+import type { ModelNudge } from "../api.gen";
 import type { NativeOption } from "../acp";
 import { HarnessLogo, LABS, ModelGlyph, ModelMark } from "./HarnessLogo";
 
 import { Button, IconButton, MENU_LABEL, MENU_POPUP, MENU_SEPARATOR, MenuItem, SwitchIndicator, Tooltip } from "./ui";
 import { cn } from "./ui/cn";
 
-import { harnessDisplayName, harnessKey, selectionHarness } from "../modelSelection";
+import { harnessDisplayName, harnessKey, keepsUnlistedModel, selectionHarness } from "../modelSelection";
 import { dayPassed, defaultOffer, localDay, newLines, VARIANT_EFFORTS, variantOffer } from "../modelLines";
 import { AgentIconTile } from "./AgentIcon";
 import { feedLine, lineLab, lineName, lineSection, ModelList, offerOn, type PickedFrom, type PickerLine } from "./ModelList";
@@ -77,6 +77,10 @@ const HARNESS_LABELS: Record<HarnessId, string> = {
   cursor: "Cursor",
   antigravity: "Google Antigravity",
 };
+
+export function knownHarness(id: HarnessId): boolean {
+  return id in HARNESS_LABELS || id.startsWith("acp:");
+}
 
 export function harnessLabel(id: HarnessId, name?: string | null): string {
   return name || HARNESS_LABELS[id] || (id.startsWith("acp:") ? "ACP" : id);
@@ -304,7 +308,6 @@ export function ModelPicker({
   nativeOptions = [],
   onSelectNativeOption,
   canNudge = false,
-  only,
   trigger,
 }: {
   value: ModelSelection | null;
@@ -323,7 +326,6 @@ export function ModelPicker({
   nativeOptions?: NativeOption[];
   onSelectNativeOption?: (optionId: string, value: string) => void;
   canNudge?: boolean;
-  only?: (harness: Harness, model: string) => boolean;
   trigger?: ReactElement;
 }) {
   const { portalContainer } = useContext(WorkspaceDomContext);
@@ -340,27 +342,21 @@ export function ModelPicker({
   const pickedHarness = value?.harness;
   const pickedProfile = value?.profile;
   const pickedModel = value?.model;
-  const { harnesses, agents, selectedHarness, selectedModel, selectedAgent, lines, selectedLine } = useMemo(() => {
-    const listed = pickerLines(
+  const { harnesses, agents, selectedHarness, selectedModel, selectedAgent, lines, selectedLine } = useMemo(
+    () => pickerLines(
       { catalog, providers, endpoints, hiddenModels: uiState?.hiddenModels ?? EMPTY_IDS },
       pickedHarness ? { harness: pickedHarness, profile: pickedProfile, model: pickedModel ?? null } : null,
       sessionHarness,
-    );
-    if (!only) return listed;
-
-    const lines = listed.lines.flatMap((line) => {
-      const offers = line.offers.filter((offer) => only(offer.tile.harness, offer.model.id));
-      return offers.length ? [{ ...line, offers }] : [];
-    });
-    return { ...listed, lines, selectedLine: lines.find((line) => line.key === listed.selectedLine?.key) };
-  }, [catalog, providers, endpoints, uiState?.hiddenModels, pickedHarness, pickedProfile, pickedModel, sessionHarness, only]);
+    ),
+    [catalog, providers, endpoints, uiState?.hiddenModels, pickedHarness, pickedProfile, pickedModel, sessionHarness],
+  );
   const favorites = useMemo(() => new Set(uiState?.favoriteModels ?? []), [uiState]);
   const releases = feed?.releases ?? NO_RELEASES;
   const released = newLines(lines, releases, Date.now());
   const [menu, setMenu] = useState<"model" | "effort" | "permissions" | null>(null);
   const [filter, setFilter] = useState("");
   const signIn = useAgentSignIn();
-  const signedOut = catalog.filter((h) => !only && listedSignedOut(h) && !h.off).flatMap((h) => {
+  const signedOut = catalog.filter((h) => listedSignedOut(h) && !h.off).flatMap((h) => {
     const name = h.profile?.name ?? harnessDisplayName(h);
     const open = signIn(h);
     return open && name.toLowerCase().includes(filter.trim().toLowerCase()) ? [{ h, name, open }] : [];
@@ -402,7 +398,7 @@ export function ModelPicker({
       line: nudgeLine,
       text: nudgeText,
       colors: nudge.colors,
-      mark: <span className="contents" style={{ color: nudge.colors.icon }}><ModelGlyph model={nudgeLine.offers[0].model} size={24} /></span>,
+      mark: <span className="contents" style={{ color: nudge.colors.icon ?? undefined }}><ModelGlyph model={nudgeLine.offers[0].model} size={24} /></span>,
     }] : []),
   ];
   const seenNudges = uiState?.seenNudges;
@@ -507,11 +503,12 @@ export function ModelPicker({
     mutUpdateUiState.run(workspace, { favoriteModels: favorites.has(family) ? [...favorites].filter((item) => item !== family) : [...favorites, family] });
 
   const loading = catalogLoading || Boolean(selectedHarness?.catalogPending);
+  const fallbackModel = value?.model && (loading || keepsUnlistedModel(selectedHarness))
+    ? modelLabel(value.model)
+    : null;
   const label = selectedLine
     ? lineName(selectedLine)
-    : loading
-      ? value?.model ? modelLabel(value.model) : m.model_picker_model()
-      : m.model_picker_choose_model();
+    : fallbackModel ?? (loading ? m.model_picker_model() : m.model_picker_choose_model());
   const agentShown = selectedAgent && new Set(selectedLine?.offers.map((offer) => offer.tile)).size > 1 ? selectedAgent : undefined;
   const hint = agentShown ? `${label} — ${agentShown.name}` : label;
 
