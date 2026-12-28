@@ -14,6 +14,7 @@ import type { OverleafLiveStatus, SidebarTotals, UpdateStatus, LocalExperiment, 
 import type { RunMonitorEvent } from "./runMonitor/types";
 import type { SettingsSection } from "./workspaceState";
 import { openEventFeed } from "./eventSocket";
+import { createEventStreamHandlers, createProjectActivityMessageGate } from "./eventHandlers";
 
 export interface RunLogEvent {
   generation?: string;
@@ -290,6 +291,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
     useEffect(() => {
       let offlineTimer: number | undefined;
       let needsRepair = false;
+      const activityGate = createProjectActivityMessageGate();
 
       const close = openEventFeed({
         machine,
@@ -303,6 +305,7 @@ export function createEvents(client: WorkspaceClient, machine: string) {
           offlineTimer = undefined;
           setConnected(true);
           if (needsRepair || hasOpened.current) {
+            activityGate.reset();
             ref.current.onReconnect?.();
             emitChat({ type: "reconnected" });
             emitProjectActivityEvent();
@@ -313,76 +316,26 @@ export function createEvents(client: WorkspaceClient, machine: string) {
           hasOpened.current = true;
           needsRepair = true;
         },
-        handlers: {
-          "resync.required": () => {
-            ref.current.onReconnect?.();
-            emitChat({ type: "reconnected" });
-            emitProjectActivityEvent();
+        handlers: createEventStreamHandlers({
+          getHandlers: () => ref.current,
+          activityGate,
+          emitProjectActivityEvent,
+          emitChat,
+          emitRunLog,
+          emitEntityRunLog: emitEntity.onRunLog,
+          emitHost: (host) => {
+            hostListeners.forEach((fn) => fn(host));
           },
-          "run.updated": (d) => {
-            emitProjectActivityEvent();
-            ref.current.onRun(d.run as Run);
-          },
-          "run.monitor": (d) => {
-            const event = d as RunMonitorEvent;
-            if (event.runId) ref.current.onRunMonitor?.(event);
-          },
-          "experiment.updated": (d) => {
-            emitProjectActivityEvent();
-            ref.current.onExperiment?.(d.experiment);
-          },
-          "project.updated": (d) => {
-            emitProjectActivityEvent();
-            ref.current.onProject?.(d.project as Project);
-          },
-          "files.updated": (d) => ref.current.onArtifacts?.(d.projectId),
-          "run.log": (d) => {
-            const event: RunLogEvent = { ...d, generation: d.generation ?? undefined };
-            emitRunLog(event);
-            emitEntity.onRunLog(event);
-          },
-          "host.updated": (host) => {
-            if (host.alias) hostListeners.forEach((fn) => fn(host));
-          },
-          "chat.runs": () => emitChat({ type: "runsChanged" }),
-          "chat.session": (d) => {
-            emitProjectActivityEvent();
-            emitChat({ type: "session", session: d.session as ChatSession });
-          },
-          "chat.sidebar": (d) => emitChat({ type: "sidebar", cards: d.cards as SidebarCard[], totals: d.totals }),
-          "chat.session.deleted": (d) => {
-            emitProjectActivityEvent();
-            emitChat({ type: "sessionDeleted", sessionId: d.sessionId });
-          },
-          "chat.message": (d) => {
-            emitProjectActivityEvent();
-            emitChat({ type: "message", sessionId: d.sessionId, message: d.message as ChatMessage });
-          },
-          "chat.busy": (d) => {
-            emitProjectActivityEvent();
-            emitChat({ type: "busy", sessionId: d.sessionId, busy: d.busy });
-          },
-          "chat.background": (d) => emitChat({ type: "background", sessionId: d.sessionId }),
-          "chat.usage": (d) => emitChat({ type: "usage", sessionId: d.sessionId, usage: d.usage as ContextUsage | null }),
-          "chat.queued": (d) => emitChat({ type: "queued", sessionId: d.sessionId, items: d.items }),
-          "chat.branch": (d) => emitChat({ type: "branch", sessionId: d.sessionId, activeLeafId: d.activeLeafId ?? null }),
-          "swarm.updated": (d) => {
-            emitProjectActivityEvent();
-            emitChat({ type: "swarmUpdated", ...d });
-          },
-          "harness.auth": (d) => emitHarnessAuth({ harness: d.harness, authState: d.authState }),
-          "harness.catalog": () => emitHarnessCatalog(),
-          "usage.changed": () => ref.current.onUsageChanged?.(),
-          "datadir.move.progress": (d) => emitDataDirMove({ type: "progress", ...d }),
-          "datadir.move.done": (d) => emitDataDirMove({ type: "done", path: d.path, oldPathLeft: d.oldPathLeft ?? undefined }),
-          "datadir.move.error": (d) => emitDataDirMove({ type: "error", error: d.error }),
-          "update.status": emitUpdateStatus,
-          "overleaf.live": (d) => emitOverleaf({ type: "live", key: d.key, status: d.status }),
-          "overleaf.pulled": (d) => emitOverleaf({ type: "pulled", key: d.key, paths: d.paths }),
-        },
+          emitHarnessAuth,
+          emitHarnessCatalog,
+          emitDataDirMove,
+          emitOverleaf,
+          emitUpdateStatus,
+        }),
       });
       return () => {
         window.clearTimeout(offlineTimer);
+        activityGate.reset();
         close();
       };
     }, []);
