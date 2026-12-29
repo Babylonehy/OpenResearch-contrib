@@ -95,7 +95,6 @@ import {
   type Project,
   type RuntimeInfo,
   type Run,
-  type ChatMessage,
   type SwarmDetail,
 } from "./api";
 import type { SearchHit } from "./api.gen";
@@ -206,9 +205,9 @@ function parseFilePath(
     path = cloneRel;
   } else {
     const slugPat = slug ? escapeRegExp(slug) : "[^/]+";
-    const fd = path.match(new RegExp(`/files/${slugPat}/(.+)$`));
-    const wt = fd ? null : path.match(/\/openresearch\/worktrees\/[^/]+\/([^/]+)\/(.+)$/);
-    const hub = fd || wt ? null : path.match(/\/openresearch\/repos\/[^/]+\/[^/]+\/(.+)$/);
+    const fd = new RegExp(`/files/${slugPat}/(.+)$`).exec(path);
+    const wt = fd ? null : /\/openresearch\/worktrees\/[^/]+\/([^/]+)\/(.+)$/.exec(path);
+    const hub = fd || wt ? null : /\/openresearch\/repos\/[^/]+\/[^/]+\/(.+)$/.exec(path);
     if (fd) {
       return { path: fd[1], source: "artifacts" };
     } else if (wt) {
@@ -266,6 +265,7 @@ export default function App({ runtime, projectId, pane }: { runtime: RuntimeInfo
     listRunsQuery,
     getArtifactsQuery,
     getChatMessagesQuery,
+    loadChatMessages,
     getSessionSwarmQuery,
     listProjectSwarmsQuery,
     refreshChatMessages,
@@ -280,7 +280,6 @@ export default function App({ runtime, projectId, pane }: { runtime: RuntimeInfo
   } = useWorkspace();
   const { useProjectWorkspace, inheritNewTaskWorkspace, getCachedProjectWorkspace } = useWorkspace().projects;
   const { globalWorkspaceWriter } = useWorkspace().persistence;
-  const { onChatEvent } = useWorkspace().events;
   const machines = useMachines();
 
   const router = useRouter();
@@ -319,7 +318,7 @@ export default function App({ runtime, projectId, pane }: { runtime: RuntimeInfo
   const [activeSwarmTabKey, setActiveSwarmTabKey] = useState<string | null>(null);
   const [swarmQuestionsState, setSwarmQuestionsState] = useState<{ swarmId: string; hidden: boolean; focusId: string | null; focusNonce: number } | null>(null);
   const shownSwarmId = shownSwarm?.detail.swarm.id ?? null;
-  const swarmQuestionsHidden = swarmQuestionsState !== null && swarmQuestionsState.swarmId === shownSwarmId && swarmQuestionsState.hidden;
+  const swarmQuestionsHidden = swarmQuestionsState?.swarmId === shownSwarmId && swarmQuestionsState.hidden;
   const focusedSwarmQuestionId = swarmQuestionsState?.swarmId === shownSwarmId ? swarmQuestionsState.focusId : null;
   const focusedSwarmQuestionNonce = swarmQuestionsState?.swarmId === shownSwarmId ? swarmQuestionsState.focusNonce : 0;
   const shownSwarmTabs = swarmTabs.filter((tab) => tab.swarmId === shownSwarm?.detail.swarm.id);
@@ -1210,11 +1209,11 @@ export default function App({ runtime, projectId, pane }: { runtime: RuntimeInfo
   }, [projectId, activeSessionId, panelCoversChat, activeSwarmTab, rightTab, openChat]);
   const clearSearch = useCallback(() => setRequestedFocus((current) => current?.query ? { ...current, query: undefined } : current), []);
   useLayoutEffect(() => {
-    if (!focusedMessage?.query || typeof rightTab !== "object" || !("kind" in rightTab)) return;
+    if (!focusedMessage?.query || typeof rightTab !== "object" || !("kind" in rightTab)) return undefined;
     const relevant = rightTab.kind === "subagent" && rightTab.spawnPartId === focusedMessage.spawnPartId
       || rightTab.kind === "plan" && rightTab.promptId === focusedMessage.partId;
     const pane = document.querySelector<HTMLElement>(".right-pane");
-    if (!relevant || !pane) return;
+    if (!relevant || !pane) return undefined;
     let frame = 0, anchoredAt: number | undefined;
     let holdPosition = true;
     let measuring = true, stable = 0, attempts = 0;
@@ -1346,7 +1345,7 @@ export default function App({ runtime, projectId, pane }: { runtime: RuntimeInfo
   const focusSwarmPostInSession = useCallback(
     async (sessionId: string, target: SwarmPostJumpTarget) => {
       try {
-        const transcript = await queryClient.fetchQuery(getChatMessagesQuery(sessionId));
+        const transcript = await queryClient.query(getChatMessagesQuery(sessionId));
         const match = findSwarmPostInTranscript(transcript.messages, target);
         if (!match) return;
         setRequestedFocus({ sessionId, messageId: match.messageId, partId: match.partId, nonce: nextSwarmFocusNonce() });
@@ -1493,7 +1492,7 @@ export default function App({ runtime, projectId, pane }: { runtime: RuntimeInfo
 
     const messageId = `${LOCAL_PREFIX}${clientTurnId}`;
     try {
-      await queryClient.fetchQuery(getChatMessagesQuery(sessionId));
+      await loadChatMessages(sessionId);
       if (!active()) return;
       workspace.chat.dispatchChat(projectId, {
         type: "optimisticUser", sessionId, id: messageId, text: question, attachments: [], annotations: [],
@@ -1522,72 +1521,9 @@ export default function App({ runtime, projectId, pane }: { runtime: RuntimeInfo
         workspace.chat.dispatchChat(projectId, { type: "localError", sessionId, text: m.chat_message_not_sent({ error: errorText(error) }) });
       }
     }
-  }, [focusSideTab, workspaceScope, openSideChat, isCurrentScope, deletedSessionIds, setScopedQueryData, listChatSessionsQuery, queryClient, getChatMessagesQuery, sendChatMessage, workspace, refreshChatMessages]);
+  }, [focusSideTab, workspaceScope, openSideChat, isCurrentScope, deletedSessionIds, setScopedQueryData, listChatSessionsQuery, loadChatMessages, sendChatMessage, workspace, refreshChatMessages]);
 
   const closeSideTab = forgetSideTab;
-
-  const [spawnMeta, setSpawnMeta] = useState<Partial<Record<string, { label: string; running: boolean }>>>({});
-  useEffect(() => {
-    setSpawnMeta((prev) => {
-      const open = new Set(subagentTabs.map((t) => t.spawnPartId));
-      if (Object.keys(prev).every((id) => open.has(id))) return prev;
-      return Object.fromEntries(Object.entries(prev).filter(([id]) => open.has(id)));
-    });
-    if (subagentTabs.length === 0) return;
-    let live = true;
-    // Spawn ids a live event already updated: the initial fetch can resolve
-    // AFTER newer stream frames and must not roll those tabs back (a stale
-    // `running` snapshot would shimmer forever).
-    const liveUpdated = new Set<string>();
-    const apply = (msgs: ChatMessage[], tabs: SubagentViewDef[], fromSeed: boolean) => {
-      setSpawnMeta((prev) => {
-        let next = prev;
-        for (const t of tabs) {
-          if (fromSeed && liveUpdated.has(t.spawnPartId)) continue;
-          for (const m of msgs) {
-            const part = findPartById(m.parts, t.spawnPartId);
-            if (!part) continue;
-            if (!fromSeed) liveUpdated.add(t.spawnPartId);
-            const meta = { label: spawnRowTitle(part), running: part.state?.status === "running" };
-            const cur = next[t.spawnPartId];
-            if (!cur || cur.label !== meta.label || cur.running !== meta.running) {
-              if (next === prev) next = { ...prev };
-              next[t.spawnPartId] = meta;
-            }
-            break;
-          }
-        }
-        return next;
-      });
-    };
-    let seedGen = 0;
-    const seed = (afterGap = false) => {
-      const gen = ++seedGen;
-      for (const sid of new Set(subagentTabs.map((t) => t.sessionId))) {
-        (afterGap ? refreshChatMessages(sid) : queryClient.fetchQuery({ ...getChatMessagesQuery(sid), staleTime: 0 }))
-          .then(({ messages }) => {
-            if (live && gen === seedGen)
-              apply(messages, subagentTabs.filter((t) => t.sessionId === sid), true);
-          })
-          .catch(() => {});
-      }
-    };
-    seed();
-    const off = onChatEvent((ev) => {
-      if (ev.type === "reconnected") {
-        liveUpdated.clear();
-        seed(true);
-        return;
-      }
-      if (ev.type !== "message") return;
-      const tabs = subagentTabs.filter((t) => t.sessionId === ev.sessionId);
-      if (tabs.length) apply([ev.message], tabs, false);
-    });
-    return () => {
-      live = false;
-      off();
-    };
-  }, [subagentTabs, refreshChatMessages, queryClient, getChatMessagesQuery, onChatEvent]);
 
   const openCodeTabForExperiment = useCallback(
     (
@@ -2006,12 +1942,11 @@ export default function App({ runtime, projectId, pane }: { runtime: RuntimeInfo
     }
     if ("kind" in tab) {
       return (
-        <ClosableTab
+        <SubagentClosableTab
+          tab={tab}
           shortcut={tabShortcut(tab)}
           key={rightTabKey(tab)}
           active={!activeSwarmTab && subagentTab !== null && subagentTab.spawnPartId === tab.spawnPartId}
-          label={spawnMeta[tab.spawnPartId]?.label ?? tab.label ?? m.app_subagent()}
-          shimmer={spawnMeta[tab.spawnPartId]?.running ?? false}
           icon={<Users size={12} className="shrink-0" />}
           preview={isPreviewTab(tab)}
           onSelect={() => selectRightTab(tab)}
@@ -2818,4 +2753,16 @@ function FileClosableTab({
   const snapshot = bufferSession.getSnapshot();
   const dirty = snapshot !== null && isDirtyFileBuffer(snapshot);
   return <ClosableTab {...props} dirty={dirty} />;
+}
+
+function SubagentClosableTab({ tab, ...props }: Omit<ComponentProps<typeof ClosableTab>, "label" | "shimmer"> & { tab: SubagentViewDef }) {
+  const { getChatMessagesQuery } = useWorkspace().queries;
+  const { data: spawn } = useQuery({
+    ...getChatMessagesQuery(tab.sessionId),
+    select: ({ messages }) => {
+      const part = findPartById(messages.flatMap((message) => message.parts), tab.spawnPartId);
+      return part && { label: spawnRowTitle(part), running: part.state?.status === "running" };
+    },
+  });
+  return <ClosableTab {...props} label={spawn?.label ?? tab.label ?? m.app_subagent()} shimmer={spawn?.running} />;
 }

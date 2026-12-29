@@ -227,7 +227,8 @@ function WorkFold({
   const hasOpened = opened || expanded;
   useLayoutEffect(() => {
     if (options.revealNonce === undefined) return;
-    if (options.revealPartId && !turns.some((turn) => containsPartId(turn.parts, options.revealPartId!))) return;
+    const { revealPartId } = options;
+    if (revealPartId && !turns.some((turn) => containsPartId(turn.parts, revealPartId))) return;
     options.expansionState?.set(foldKey, true);
     setOpened(true);
     setChosen(true);
@@ -326,16 +327,15 @@ export function AssistantTurn({ messages, response, checkinAt, latestCheckin, fo
   const { artifactUrl } = useWorkspace().api;
   const projectId = useContext(FileScopeContext)?.projectId;
   useEffect(() => {
-    if (!streaming || message.completedAt != null || work.length === 0 || checkinAt !== undefined) return;
+    if (!streaming || message.completedAt != null || work.length === 0 || checkinAt !== undefined) return undefined;
     const timer = window.setInterval(() => tick((value) => value + 1), 1000);
     return () => window.clearInterval(timer);
   }, [streaming, message.completedAt, work.length, checkinAt]);
-  if (work.length === 0 && checkinAt === undefined) return <>{renderParts(answer, answerOptions)}</>;
   const turnParts = [...work.flatMap((turn) => turn.parts), ...answer];
-  const sources = finished ? answerSources(answer, turnParts) : [];
+  const sources = finished && (work.length > 0 || checkinAt !== undefined) ? answerSources(answer, turnParts) : [];
   const openFigure = (path: string, intent: TabOpenIntent) => options.onOpenFile?.(`artifacts/${path}`, undefined, undefined, undefined, intent);
   const answerBlock = (
-    <div className="turn-answer">
+    <>
       {renderParts(answer, answerOptions)}
       {sources.length > 0 && (
         <SourceStrip
@@ -343,7 +343,7 @@ export function AssistantTurn({ messages, response, checkinAt, latestCheckin, fo
           discovered={discoveredPapers(turnParts.flatMap((part) => part.type === "tool" && part.state?.output ? [part.state.output] : []))}
         />
       )}
-    </div>
+    </>
   );
   const segments = partitionWork(work, messages, streaming, options.activePermissionId).flatMap((segment): WorkSegment[] => {
     if (segment.kind === "part") return [segment];
@@ -515,7 +515,7 @@ export function renderParts(
         <Md
           key={part.id}
           partId={part.id}
-          text={part.text!}
+          text={part.text ?? ""}
           onOpenFile={onOpenFile}
           onOpenRun={onOpenRun}
           predict={predictTextTail && part.id === visibleTail?.id}

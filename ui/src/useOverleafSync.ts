@@ -58,7 +58,6 @@ export function useOverleafSync({
 }): OverleafSync {
   const workspace = useWorkspace();
   const { getOverleafStateQuery, getOverleafStatusQuery } = workspace.queries;
-  const { queryClient } = workspace;
   const { startOverleafLive, stopOverleafLive, overleafUploadUrl } = workspace.api;
   const { onOverleafEvent } = workspace.events;
 
@@ -81,7 +80,6 @@ export function useOverleafSync({
     agreed.current = false;
     setError(null);
     setStaleOnDisk(false);
-    failedRef.current = false;
   }, [enabled, projectId, filePath, sessionId]);
 
   useEffect(() => {
@@ -95,9 +93,6 @@ export function useOverleafSync({
   pulledRef.current = onPulled;
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
-  // A sync that fails leaves Overleaf's head unrecorded, so the poll would see
-  // "changed" forever and clone every thirty seconds. Wait for the user.
-  const failedRef = useRef(false);
 
   const sync = useCallback(
     (resolve?: Record<string, OverleafResolution>) => {
@@ -107,14 +102,12 @@ export function useOverleafSync({
       setError(null);
       mutSyncOverleaf.runAsHeadlessPromise(workspace, projectId, filePath, sessionId ?? null, resolve ?? null, {})
         .then((result) => {
-          failedRef.current = false;
           setLast(result);
           if (!result.pulled.includes(filePath)) return;
           if (dirtyRef.current) setStaleOnDisk(true);
           else pulledRef.current(result.pulled);
         })
         .catch((e: unknown) => {
-          failedRef.current = true;
           setLast(null);
           setError(e instanceof Error ? e.message : String(e));
         })
@@ -155,14 +148,14 @@ export function useOverleafSync({
   refusedRef.current = live?.state === "stopped" && live.error != null;
   const retryRef = useRef(false);
   useEffect(() => {
-    if (!liveReady) return;
+    if (!liveReady) return undefined;
     let cancelled = false;
     const ask = () => {
       const retry = retryRef.current;
       retryRef.current = false;
       if (!retry && refusedRef.current) return;
       settling.current = settling.current.then(() => {
-        if (cancelled) return;
+        if (cancelled) return undefined;
         return startOverleafLive(projectId, filePath, { sessionId, retry })
           .then((result) => {
             if (cancelled) return;
@@ -208,24 +201,24 @@ export function useOverleafSync({
     });
   }, [filePath, onOverleafEvent]);
 
+  // A sync that fails leaves Overleaf's head unrecorded, so the poll would see
+  // "changed" forever and clone every thirty seconds. Wait for the user.
+  const polling = enabled && autoRun && loaded && hasToken && !!link && !dirty && !liveActive && !syncing && !error;
+  const statusQuery = useQuery({
+    ...getOverleafStatusQuery(projectId, filePath, { sessionId }),
+    enabled: polling,
+    subscribed: polling,
+    refetchInterval: (query) => query.state.status === "error" ? false : POLL_MS,
+    refetchIntervalInBackground: true,
+  });
+  const remoteChanged = polling && statusQuery.data.remoteChanged;
   useEffect(() => {
-    if (!enabled || !autoRun || !loaded || !hasToken || !link || dirty || liveActive) return;
-    const timer = setInterval(() => {
-      if (syncingRef.current || failedRef.current) return;
-      queryClient.fetchQuery({ ...getOverleafStatusQuery(projectId, filePath, { sessionId }), staleTime: 0 })
-        .then((status) => {
-          if (status.remoteChanged) sync();
-        })
-        .catch((e: unknown) => {
-          failedRef.current = true;
-          setError(e instanceof Error ? e.message : String(e));
-        });
-    }, POLL_MS);
-    return () => clearInterval(timer);
-  }, [enabled, autoRun, loaded, hasToken, link, dirty, projectId, filePath, sessionId, sync, liveActive, queryClient, getOverleafStatusQuery]);
+    if (remoteChanged) sync();
+  }, [remoteChanged, sync]);
+  const statusError = link && !syncing ? statusQuery.error?.message : null;
 
   useEffect(() => {
-    if (!enabled || !autoRun || !loaded || !hasToken || !link || !liveActive) return;
+    if (!enabled || !autoRun || !loaded || !hasToken || !link || !liveActive) return undefined;
     const timer = setInterval(sync, LIVE_FILE_SYNC_MS);
     return () => clearInterval(timer);
   }, [enabled, autoRun, loaded, hasToken, link, liveActive, sync]);
@@ -242,7 +235,7 @@ export function useOverleafSync({
     loaded,
     syncing,
     last,
-    error: error ?? stateQuery.error?.message ?? null,
+    error: error ?? statusError ?? stateQuery.error?.message ?? null,
     blocked: dirty,
     staleOnDisk,
     reloaded: () => setStaleOnDisk(false),
@@ -250,7 +243,6 @@ export function useOverleafSync({
     saveToken: async (token: string) => {
       await mutSaveOverleafToken.runAsHeadlessPromise(workspace, token, {});
       syncedMarker.current = null;
-      failedRef.current = false;
       setError(null);
     },
     saveSession: async (session: string) => {
@@ -275,12 +267,10 @@ export function useOverleafSync({
     unlink: async () => {
       await mutUnlinkOverleaf.runAsHeadlessPromise(workspace, projectId, filePath, sessionId ?? null, {});
       syncedMarker.current = null;
-      failedRef.current = false;
       setLast(null);
       setError(null);
     },
     sync: (resolve?: Record<string, OverleafResolution>) => {
-      failedRef.current = false;
       if (sync(resolve)) {
         syncedMarker.current = `${filePath}:${link?.projectId}:${savedSource}`;
         onManualAction?.();

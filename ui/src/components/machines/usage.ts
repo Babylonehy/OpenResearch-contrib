@@ -260,7 +260,7 @@ function runsQuery(machine: AgentMachine, enabled: boolean) {
   });
 }
 
-function usageQuery(machine: AgentMachine, enabled: boolean) {
+export function usageQuery(machine: AgentMachine, enabled: boolean) {
   return queryOptions({
     queryKey: [...machine.workspace.workspaceScope(), "machineUsage"],
     queryFn: async ({ signal }) => {
@@ -270,6 +270,7 @@ function usageQuery(machine: AgentMachine, enabled: boolean) {
     },
     enabled: enabled && !usageBlocked(machine),
     refetchInterval: POLL_MS,
+    staleTime: POLL_MS,
   });
 }
 
@@ -431,7 +432,7 @@ function activeRun(agent: AgentMachine, entry: ChatActiveRun, query: UseQueryRes
   });
   const gpus = places.flatMap((place) => place.gpus);
   const [first] = places;
-  const cluster = places.length > 1 && first.machine ? groups.find((group) => group.machines.includes(first.machine!))?.name : null;
+  const cluster = places.length > 1 ? groups.find((group) => group.machines.some((machine) => machine === first.machine))?.name : null;
   return {
     run: entry.run,
     name: runName(entry),
